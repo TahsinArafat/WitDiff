@@ -187,7 +187,10 @@ pub fn analyze_rust_test_change(
         // `previous.ignored` here is the inverted form of the same question and
         // reports every pre-existing `#[ignore]` as new; a bug this crate's own
         // dogfooding run caught.
-        let newly_ignored = !existing_at_base.is_some_and(|previous| previous.ignored);
+        // A test absent at base cannot have been silenced: there was no prior
+        // state to remove (ADR-0028). Only a test that existed and ran at base
+        // can be reported as newly ignored.
+        let newly_ignored = existing_at_base.is_some_and(|previous| !previous.ignored);
         let newly_should_panic = !existing_at_base.is_some_and(|previous| previous.should_panic);
 
         if test.ignored && newly_ignored {
@@ -1323,6 +1326,20 @@ mod tests {
         assert!(
             rules(&analyze(base, head)).contains(&"ignored_test"),
             "a genuinely new #[ignore] must still be caught"
+        );
+    }
+
+    /// A test written `#[ignore]`d from birth is not a silenced test: nothing
+    /// previously ran (ADR-0028). Reporting it as High is a false accusation.
+    #[test]
+    fn born_ignored_test_is_not_reported_as_silenced() {
+        let base = "#[test]\nfn fast() {\n    assert_eq!(compute(), 4);\n}\n";
+        let head = "#[test]\nfn fast() {\n    assert_eq!(compute(), 4);\n}\n\
+                    #[test]\n#[ignore]\nfn born_ignored() {\n    assert_eq!(compute(), 4);\n}\n";
+        assert!(
+            !rules(&analyze(base, head)).contains(&"ignored_test"),
+            "a test absent at base cannot have been silenced: {:?}",
+            rules(&analyze(base, head))
         );
     }
 
