@@ -27,22 +27,25 @@ config   git     runner      integrity ── rustanalysis
 ```text
 1. discover repository
 2. load witdiff.toml (or defaults)
-3. resolve base ref
+3. resolve the base ref to an immutable commit SHA
 4. classify changed files (NUL-delimited Git output)
 5. detect dedicated changed tests
 6. resolve the test command, narrowing it only if that is provably safe
-7. fingerprint current workspace
-8. compare changed Rust tests structurally against base for integrity findings
-9. run the resolved test command on current workspace
-10. create detached base worktree
-11. transplant only changed dedicated tests, excluding ineligible files
-12. copy untracked dedicated tests
-13. run the identical test command on base+test worktree
-14. classify base failure
-15. remove temporary worktree
-16. fingerprint current workspace again
-17. compute conservative status
-18. emit witdiff.receipt.v1
+7. collect the content-bound input manifest and strong `inputs_digest`
+8. fingerprint current workspace
+9. compare changed tests structurally against base for integrity findings
+10. run the resolved test command on current workspace
+11. create detached base worktree
+12. transplant only changed dedicated tests, excluding ineligible files
+13. copy untracked dedicated tests, reporting any that cannot be copied
+14. run the identical test command on base+test worktree
+15. classify base failure
+16. remove temporary worktree
+17. fingerprint current workspace again; downgrade stale evidence
+18. compute conservative status
+19. validate the finalized receipt against the invariant table
+20. sign (legacy) and attest (v2) the finalized status and claims
+21. emit witdiff.receipt.v1; the CLI persists and gates that same receipt
 ```
 
 ## Why Git worktrees

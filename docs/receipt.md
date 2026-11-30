@@ -87,6 +87,23 @@ the digest can.
 Two receipts with the same `verification_digest` describe the same verified
 inputs. That is checkable without any key material.
 
+### Input manifest and base identity (stronger, additive)
+
+`verification_digest` is the legacy identity and is retained for old receipts. New
+receipts also carry:
+
+- `base_commit` — the base ref resolved to an immutable commit SHA. A branch name
+  is kept in `base` for display only.
+- `input_manifest` and `inputs_digest` — a content-bound identity over the
+  **working-tree production that was verified** (not the base revision), plus
+  added, untracked, deleted, binary and symlinked inputs, inline `#[cfg(test)]`
+  bytes, the effective command, the test-selection mode and the
+  outcome-affecting configuration.
+
+`inputs_digest` is authoritative when present. `witdiff receipt` recomputes it
+from the **recorded** manifest and effective command, so editing `witdiff.toml`
+after a run does not falsely mark the receipt stale. See ADR-0029.
+
 ## Environment
 
 The receipt records the environment that produced it: the configured test
@@ -141,6 +158,33 @@ The status is included because signing the digest alone left the receipt's
 headline claim outside the signature: a receipt edited from `not_verified` to
 `verified` still verified, because the digest was unchanged. That is exactly the
 borrowed authority this project exists to refuse.
+
+#### v2 attestation (additive)
+
+The legacy signature covers only the status and the digest. A receipt may also
+carry `attestation` (`witdiff.attestation.v2`), an Ed25519 signature over a
+canonical payload binding the status, reason, freshness, red/green flag, both
+digests, base/head, test selection, effective command, run outcomes, environment,
+integrity findings and waivers. The payload excludes the signature fields and
+human prose.
+
+Verify either with:
+
+```text
+witdiff receipt --verify-signature --public-key <32-byte-public-key>
+```
+
+The command reports which guarantee holds:
+
+| outcome | meaning |
+| --- | --- |
+| `legacy` | signature valid, but only status + digest are authenticated |
+| `attested` | the v2 attestation covers all material claims |
+| `disagreement` | the schemes disagree; treat as untrusted |
+| `unsigned` | no signature material |
+
+Signing is finalized **after** the freshness check and every verdict-affecting
+rule, so the signed status is always the persisted status.
 
 Verifying is a separate, key-free concern in the common case: `witdiff receipt`
 reports whether a receipt's signature covers its own digest, and cryptography

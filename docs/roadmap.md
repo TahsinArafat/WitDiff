@@ -255,6 +255,27 @@ quietly omitted.
       set, and CI has no PHP step, so the PHP path is exercised locally rather
       than on every change.
 
+## Trust foundations (Milestone A) — done
+
+The P0 evidence-integrity work in `docs/engineering-audit.md`:
+
+- [x] resolve the base ref to an immutable commit (`base_commit`)
+- [x] content-bound `input_manifest` / `inputs_digest` over working-tree inputs
+- [x] freshness recomputed from the recorded manifest and effective command
+- [x] `witdiff.attestation.v2` binding all material claims
+- [x] `witdiff receipt --verify-signature --public-key` with legacy/attested scope
+- [x] finalization order: freshness and verdict before signing/persistence/gate
+- [x] `validate_receipt` invariant table (Fresh and Loaded)
+- [x] configured-but-empty sandbox refused (no silent host fallback)
+- [x] untransplantable untracked tests reported as incomplete
+- [x] atomic provenance append; broken chain surfaced and fails a passing gate
+
+Still open (later milestones): trusted-policy mode and sandbox end-to-end
+isolation (B), structured test evidence / zero-test detection / bounded output
+and process-tree cleanup (C), the adversarial benchmark and CI matrix (D),
+non-Rust selection/mutation, mock detection, Codex and MCP hardening (E), and
+release/research readiness (F).
+
 ## Explicitly postponed
 
 - cloud control plane;

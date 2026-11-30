@@ -76,6 +76,10 @@ An ineligible test is excluded from the transplant, recorded by name in `notes`,
 and prevents `verified` or `verified_with_warnings`. A partial transplant is
 evidence about the files it contained, not about the change as a whole.
 
+An untracked test that cannot be read or copied (a missing file, a broken symlink,
+a special file, or a path that would escape the worktree) is also recorded as a
+blocked test and prevents a complete proof; it is never silently dropped.
+
 ## Test integrity
 
 Rust test files are compared structurally. WitDiff parses the base and head
@@ -193,6 +197,18 @@ signature that can be carried onto a forged result is worse than none.
 Signing is opt-in and additive: a receipt without a signature parses and behaves
 exactly as before, and an unsigned receipt is a fact rather than a failure
 (ADR-0022).
+
+A receipt may also carry a **v2 attestation** (`witdiff.attestation.v2`), which
+binds every material claim — status, reason, freshness, the red/green flag, both
+digests, base/head, test selection, effective command, run outcomes, environment,
+integrity findings and waivers. The legacy signature remains valid and covers only
+status + digest; `witdiff receipt --verify-signature --public-key <path>` reports
+which guarantee holds (`legacy`, `attested`, `disagreement`, `unsigned`).
+
+Signing happens **after** the final freshness check and every verdict-affecting
+rule, so a valid signature always describes the status that is persisted. A stale
+run is downgraded first and then signed as `not_verified`; it is never signed as
+`verified` and then downgraded.
 
 ## Gating in CI
 
