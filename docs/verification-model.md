@@ -80,6 +80,11 @@ An untracked test that cannot be read or copied (a missing file, a broken symlin
 a special file, or a path that would escape the worktree) is also recorded as a
 blocked test and prevents a complete proof; it is never silently dropped.
 
+A **deleted** dedicated test is reported as a High `removed_test_file` finding
+and prevents `verified`/`verified_with_warnings`. It also prevents the change
+from being treated as `no_changed_tests`: deleting the only failing test is a
+change to the evidence, not "nothing to prove".
+
 ## Test integrity
 
 Rust test files are compared structurally. WitDiff parses the base and head

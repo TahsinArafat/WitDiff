@@ -116,4 +116,6 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - [x] coverage runs inside the sandbox when configured
 - [x] language-parser helpers run inside the sandbox when configured
 - [x] independent experiment state for control vs base+tests
-- [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
+- [x] Git/filesystem boundaries: deleted tests reported/blocking, writes
+      contained to the worktree
+- [ ] experiment isolation for the head run (still the developer's workspace)

@@ -303,9 +303,17 @@ pub fn verify_repository(
     } else if !head_run.success {
         reason = crate::model::Reason::HeadTestsFailed;
         VerificationStatus::HeadFailed
-    } else if inspect.changed_test_files.is_empty() && inspect.inline_test_hints.is_empty() {
+    } else if inspect.changed_test_files.is_empty()
+        && inspect.inline_test_hints.is_empty()
+        && !inspect
+            .changed_files
+            .iter()
+            .any(|file| file.is_test && matches!(file.kind, ChangeKind::Deleted))
+    {
         // With no dedicated test *and* no inline-test candidate there is
-        // nothing to transplant, so no experiment can be run.
+        // nothing to transplant, so no experiment can be run. A deleted test is
+        // excluded here: it is a change to the evidence and must be reported,
+        // not silently accepted as "nothing to prove".
         reason = crate::model::Reason::NoDedicatedTestsChanged;
         VerificationStatus::NoChangedTests
     } else {
@@ -410,7 +418,14 @@ pub fn verify_repository(
                 base_control_run = Some(control);
                 (|| -> Result<Option<BaseExperiment>> {
                     let mut tracked_tests: Vec<String> = Vec::new();
-                    let mut blocked_tests: Vec<String> = Vec::new();
+                    // A deleted dedicated test cannot be transplanted, so it is
+                    // an incomplete transplant and prevents a complete proof.
+                    let mut blocked_tests: Vec<String> = inspect
+                        .changed_files
+                        .iter()
+                        .filter(|file| file.is_test && matches!(file.kind, ChangeKind::Deleted))
+                        .map(|file| file.path.clone())
+                        .collect();
                     for file in inspect.changed_files.iter().filter(|f| {
                         f.is_test && f.tracked && !matches!(f.kind, ChangeKind::Deleted)
                     }) {
@@ -1188,6 +1203,22 @@ fn collect_integrity(
     sandbox: Option<&Sandbox>,
 ) -> Result<Vec<IntegrityFinding>> {
     let mut findings = Vec::new();
+
+    // A deleted dedicated test is a change to the evidence itself. There is no
+    // head file to analyze, so the structural rules cannot see it; report it
+    // explicitly and (below) treat it as an incomplete transplant so deleting
+    // the only failing test cannot pass as "nothing to prove".
+    for file in &inspect.changed_files {
+        if file.is_test && matches!(file.kind, ChangeKind::Deleted) {
+            findings.push(IntegrityFinding {
+                severity: Severity::High,
+                path: file.path.clone(),
+                line: "0".to_owned(),
+                rule: "removed_test_file".to_owned(),
+                message: format!("dedicated test file {} was deleted", file.path),
+            });
+        }
+    }
 
     // Derived once from the project's own test command, so the analysis runs
     // under the interpreter the project tests with (ADR-0016). `None` means

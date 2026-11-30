@@ -583,6 +583,9 @@ impl GitRepo {
         relative: &str,
         contents: &str,
     ) -> Result<()> {
+        if !is_contained_relative(relative) {
+            bail!("refusing to write outside the worktree: {relative}");
+        }
         let destination = worktree.join(relative);
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)

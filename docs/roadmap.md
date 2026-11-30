@@ -290,7 +290,11 @@ release/research readiness (F).
       the interpreter
 - [x] independent experiment state for control vs base+tests
       (`verification.isolate_experiments`)
-- [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
+- [x] Git/filesystem boundary edge cases: deleted tests reported and blocking,
+      writes contained to the worktree; renames already guarded; submodule paths
+      that cannot be copied are reported as incomplete
+- [ ] experiment isolation for the head run (the head run still uses the
+      developer's workspace by design)
 
 ## Explicitly postponed
 
