@@ -231,7 +231,7 @@ pub fn verify_repository(
     // broken one. A passing run is not: it has nothing to distinguish.
     let repeats = config.verification.flake_repeats.max(1);
     let mut unstable: Vec<String> = Vec::new();
-    let head_outcome = crate::run::run_repeating(
+    let mut head_outcome = crate::run::run_repeating(
         &command,
         repo.root(),
         config.verification.max_output_bytes,
@@ -240,6 +240,14 @@ pub fn verify_repository(
         sandbox.as_ref(),
         repeats,
     );
+    if let Ok(outcome) = &mut head_outcome {
+        attach_test_report(
+            &mut outcome.result,
+            repo.root(),
+            &config.verification,
+            framework,
+        );
+    }
     if let Ok(outcome) = &head_outcome {
         if !outcome.stability.is_evidence() {
             unstable.push(format!(
@@ -291,8 +299,12 @@ pub fn verify_repository(
     let mut red_green_proven = false;
     // A green run that executed zero tests is not evidence. Detect it from the
     // framework's own summary rather than guessing from the exit code.
-    let head_ran_zero =
-        head_run.success && framework.zero_tests_executed(&head_run.stdout, &head_run.stderr);
+    let head_ran_zero = head_run.success
+        && (framework.zero_tests_executed(&head_run.stdout, &head_run.stderr)
+            || head_run
+                .test_evidence
+                .as_ref()
+                .is_some_and(|evidence| evidence.executed == 0));
     // The machine-readable "why", parallel to `notes`. Set at each branch that
     // decides a status, so a caller never has to parse the prose.
     let mut reason = crate::model::Reason::Unrecorded;
@@ -405,7 +417,7 @@ pub fn verify_repository(
 
         // Control experiment: the untouched base must pass before we can attribute
         // a later failure to the transplanted regression tests.
-        let control_outcome = crate::run::run_repeating(
+        let mut control_outcome = crate::run::run_repeating(
             &command,
             &control_dir,
             config.verification.max_output_bytes,
@@ -414,6 +426,14 @@ pub fn verify_repository(
             sandbox.as_ref(),
             repeats,
         );
+        if let Ok(outcome) = &mut control_outcome {
+            attach_test_report(
+                &mut outcome.result,
+                &control_dir,
+                &config.verification,
+                framework,
+            );
+        }
         if let Ok(outcome) = &control_outcome {
             if !outcome.stability.is_evidence() {
                 unstable.push(format!(
@@ -426,8 +446,12 @@ pub fn verify_repository(
         let control_result = control_outcome.map(|outcome| outcome.result);
         let experiment_result = match control_result {
             Ok(control) if control.success => {
-                let control_ran_zero =
-                    framework.zero_tests_executed(&control.stdout, &control.stderr);
+                let control_ran_zero = framework
+                    .zero_tests_executed(&control.stdout, &control.stderr)
+                    || control
+                        .test_evidence
+                        .as_ref()
+                        .is_some_and(|evidence| evidence.executed == 0);
                 base_control_run = Some(control);
                 if control_ran_zero {
                     reason = crate::model::Reason::BaseControlNoTests;
@@ -497,7 +521,7 @@ pub fn verify_repository(
                             &mut refused,
                         )?;
 
-                        let experiment = crate::run::run_repeating(
+                        let mut experiment = crate::run::run_repeating(
                             &command,
                             &experiment_dir,
                             config.verification.max_output_bytes,
@@ -506,6 +530,12 @@ pub fn verify_repository(
                             sandbox.as_ref(),
                             repeats,
                         )?;
+                        attach_test_report(
+                            &mut experiment.result,
+                            &experiment_dir,
+                            &config.verification,
+                            framework,
+                        );
                         if !experiment.stability.is_evidence() {
                             unstable.push(format!(
                                 "the base experiment is flaky: {} of {} runs passed, so \
@@ -575,6 +605,17 @@ pub fn verify_repository(
                     ));
                 }
                 let candidate_status = match result.failure_kind {
+                    Some(FailureKind::TestFailure)
+                        if !result.success
+                            && base_failure_is_unrelated(&result, &inspect.changed_test_files) =>
+                    {
+                        reason = crate::model::Reason::UnrelatedFailure;
+                        notes.push(
+                            "the base failure is attributed by the test report to tests that were not changed, so it is not evidence about this change"
+                                .to_owned(),
+                        );
+                        VerificationStatus::NotVerified
+                    }
                     Some(FailureKind::TestFailure) if !result.success => {
                         // The proof is only a proof if the suite is not flaky.
                         // `red_green_proven` was set here before any stability
@@ -1217,6 +1258,30 @@ fn splice_inline_tests_into(
 /// The line-oriented analyzer remains the fallback for a file that cannot be
 /// parsed as Rust, so a non-Rust or temporarily broken test file still produces
 /// findings rather than silently producing none.
+/// Read a configured structured report from a run's working directory.
+///
+/// The report is removed after reading so the next run cannot reuse it. A
+/// missing or unreadable report leaves `test_evidence` as `None` (unknown).
+fn attach_test_report(
+    result: &mut RunResult,
+    cwd: &Path,
+    config: &crate::config::VerificationConfig,
+    framework: TestFramework,
+) {
+    if let Some(relative) = &config.test_report {
+        result.test_evidence = crate::report::collect(&cwd.join(relative), framework);
+    }
+}
+
+/// Whether a structured report attributes the base failure to unrelated tests.
+fn base_failure_is_unrelated(result: &RunResult, changed_test_files: &[String]) -> bool {
+    result
+        .test_evidence
+        .as_ref()
+        .and_then(|evidence| crate::report::failures_in_changed_tests(evidence, changed_test_files))
+        == Some(false)
+}
+
 fn collect_integrity(
     repo: &GitRepo,
     base: &str,

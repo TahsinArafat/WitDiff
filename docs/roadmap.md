@@ -302,8 +302,9 @@ release/research readiness (F).
       (`no_tests_executed`, `base_control_no_tests`)
 - [x] bounded output collection (drain continuously, retain only the tail)
 - [x] process-group kill so a timeout terminates descendants
-- [ ] structured test-execution reports (JUnit/pytest/Jest/Go/libtest/RSpec/PHPUnit)
-- [ ] failure attribution to the transplanted tests
+- [x] structured test-execution reports (JUnit XML, pytest JSON) with
+      failure attribution to changed tests
+- [ ] structured reports for Jest/Vitest/Go/libtest/RSpec/PHPUnit
 - [ ] symmetric flake mode (repeat passing runs too)
 
 ## Explicitly postponed

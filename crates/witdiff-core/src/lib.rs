@@ -22,6 +22,7 @@ pub mod policy;
 pub mod provenance;
 pub mod pyanalysis;
 pub mod pyscript;
+pub mod report;
 pub mod rubyanalysis;
 pub mod rubyscript;
 pub mod run;

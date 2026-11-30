@@ -114,6 +114,37 @@ impl FailureKind {
     }
 }
 
+/// One failed test from a framework-generated report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedTest {
+    pub name: String,
+    /// The source file the framework attributes the test to, when it says.
+    pub file: Option<String>,
+}
+
+/// Structured test-execution evidence from a framework report.
+///
+/// This is *evidence*, not proof: the candidate controls the process that
+/// writes the report. It is recorded to show how many tests ran and which
+/// failed, and to attribute a base failure to the changed tests when the
+/// report names them. Unknown counts are `None`, never zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestExecutionEvidence {
+    /// Where the evidence came from, e.g. `junit`, `pytest-json`.
+    pub source: String,
+    /// Tests the framework discovered, when it reports a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered: Option<usize>,
+    pub executed: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    #[serde(default)]
+    pub failed_tests: Vec<FailedTest>,
+    /// Whether the report parsed completely (closed root element, no truncation).
+    pub complete: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResult {
     pub command: Vec<String>,
@@ -137,6 +168,12 @@ pub struct RunResult {
     /// How many times the command actually ran.
     #[serde(default = "one_run")]
     pub repeats: usize,
+    /// Structured test-execution evidence, when a report was configured and read.
+    ///
+    /// Additive in v1 and optional. Absent means no report was available, not
+    /// that zero tests ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_evidence: Option<TestExecutionEvidence>,
 }
 
 fn single_run() -> crate::run::Stability {
@@ -219,6 +256,9 @@ pub enum Reason {
     /// framework's classifier recognises as a test failure. Usually a wrong
     /// `framework`, or a runner whose output vocabulary is unknown.
     UnrecognizedFailureKind,
+    /// A structured report attributes the base failure to tests that were not
+    /// changed, so it is not evidence about this change.
+    UnrelatedFailure,
     /// The test command fails on the current workspace already.
     HeadTestsFailed,
     /// The test command could not be started at all.
@@ -252,6 +292,7 @@ impl Reason {
             Self::PartialTransplant => "partial_transplant",
             Self::BaseExperimentTimedOut => "base_experiment_timed_out",
             Self::UnrecognizedFailureKind => "unrecognized_failure_kind",
+            Self::UnrelatedFailure => "unrelated_failure",
             Self::HeadTestsFailed => "head_tests_failed",
             Self::TestCommandUnavailable => "test_command_unavailable",
             Self::NoDedicatedTestsChanged => "no_dedicated_tests_changed",
@@ -275,6 +316,7 @@ impl Reason {
                 | Self::NoDedicatedTestsChanged
                 | Self::NoTestsExecuted
                 | Self::BaseControlNoTests
+                | Self::UnrelatedFailure
         )
     }
 
@@ -312,6 +354,9 @@ impl Reason {
             }
             Self::BaseControlNoTests => {
                 "The pristine base control ran zero tests, so it cannot show that the suite executes. Fix the command or filter, then re-run."
+            }
+            Self::UnrelatedFailure => {
+                "The base failure is in tests that were not changed, so it does not establish a regression for this change. Make the changed test fail on base, or check the report's test-to-file mapping."
             }
             // The remaining reasons are verified outcomes or internal detail:
             // the status already says what to do, or there is nothing to do.
@@ -865,6 +910,7 @@ impl RunResult {
             // Nothing was run, so there is no repeat to compare.
             stability: crate::run::Stability::SingleRun,
             repeats: 0,
+            test_evidence: None,
         }
     }
 

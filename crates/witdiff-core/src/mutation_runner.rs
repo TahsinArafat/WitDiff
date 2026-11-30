@@ -387,6 +387,7 @@ mod tests {
             timed_out,
             stability: crate::run::Stability::SingleRun,
             repeats: 1,
+            test_evidence: None,
         }
     }
 

@@ -50,6 +50,7 @@ share `not_verified` and only one of them applies here.
 | `no_dedicated_tests_changed` | No test file changed, so nothing was attempted | Not a failure; gate with `--fail-on-no-changed-tests` |
 | `no_tests_executed` | The command exited 0 but ran zero tests | Fix the command or filter; a green run with no tests is not evidence |
 | `base_control_no_tests` | The pristine base control ran zero tests | Fix the command or filter, then re-run |
+| `unrelated_failure` | A structured report attributes the base failure to unchanged tests | Make the changed test fail on base, or check the report mapping |
 | `unrecorded` | A receipt written before this field existed | Nothing; the field claims nothing |
 
 An agent should branch on this token rather than matching the prose in `notes`:
@@ -315,3 +316,17 @@ Each recorded run (`head_run`, `base_control_run`, `base_run`) carries:
 
 `failure_kind = "timeout"` is never accepted by a proof path. See
 `docs/verification-model.md` for the status each timeout produces.
+
+### Structured test evidence
+
+When `verification.test_report` names a report path (e.g. `target/junit.xml`),
+WitDiff reads it after each run and records `test_evidence` on that run:
+discovered/executed/passed/failed/skipped counts, failed test identities, and
+whether the report parsed completely. Counts the framework does not report stay
+`null`, never zero. The report is removed after reading so the next run cannot
+reuse it.
+
+A report is evidence, not proof: the candidate controls the process that writes
+it. WitDiff uses it to attribute a base failure to the changed tests when the
+report names the failed test's file; a failure attributed only to unchanged
+tests yields `not_verified` / `unrelated_failure`.

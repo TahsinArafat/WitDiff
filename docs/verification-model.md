@@ -466,6 +466,20 @@ It is opt-in: a project that cannot be containerized must still be verifiable,
 and nothing about the receipt changes apart from what `head_run.command`
 records.
 
+## Structured test evidence
+
+Set `verification.test_report` to a repository-relative report path (JUnit XML
+or pytest JSON). After each run WitDiff reads the report, records the counts and
+failed test identities on that run, and removes the file so the next run cannot
+reuse it. Counts the framework does not report are unknown, never zero.
+
+The report is **evidence, not proof** — the candidate controls the process that
+writes it. Its main use is attribution: when the base experiment fails and the
+report names the failed tests' files, WitDiff checks whether any failed test is
+in a changed test file. A failure attributed only to unchanged tests is
+`not_verified` / `unrelated_failure`; an unknown mapping leaves the result
+unchanged rather than guessing.
+
 ## Zero tests executed
 
 A command that exits 0 is not proof that anything ran. A filter can select

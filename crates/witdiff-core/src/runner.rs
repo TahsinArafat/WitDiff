@@ -387,6 +387,7 @@ fn finish(
         // these to something else, so a direct caller gets the honest default.
         stability: crate::run::Stability::SingleRun,
         repeats: 1,
+        test_evidence: None,
     })
 }
 

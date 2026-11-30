@@ -198,6 +198,7 @@
         "partial_transplant",
         "base_experiment_timed_out",
         "unrecognized_failure_kind",
+        "unrelated_failure",
         "head_tests_failed",
         "test_command_unavailable",
         "no_dedicated_tests_changed",

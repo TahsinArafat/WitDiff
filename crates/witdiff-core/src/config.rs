@@ -170,6 +170,15 @@ pub struct VerificationConfig {
     /// configured `base_dependency_dirs`.
     #[serde(default)]
     pub isolate_experiments: bool,
+    /// A framework-generated test report to read after each run.
+    ///
+    /// Repository-relative path (e.g. `target/junit.xml`). When set and the
+    /// file exists after a run, WitDiff records structured counts and failed
+    /// test identities, and uses them to attribute a base failure to the
+    /// changed tests. The report is removed after reading so the next run
+    /// cannot reuse it. Absent means unknown, never zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_report: Option<String>,
     /// Maximum mutants attempted per run. Bounds are mandatory because mutation
     /// cost is otherwise unbounded; the truncation is deterministic.
     #[serde(default = "default_max_mutants")]
@@ -309,6 +318,7 @@ impl Default for VerificationConfig {
             sandbox_network: true,
             coverage: false,
             isolate_experiments: false,
+            test_report: None,
             max_output_bytes: 16_384,
             // Generous by default so a cold CI build is not mistaken for a hang,
             // while still bounding a truly stuck suite.
@@ -648,6 +658,16 @@ impl Config {
             v.max_mutants_per_function,
             c.max_mutants_per_function
         );
+        effective.verification.isolate_experiments = take!(
+            "verification.isolate_experiments",
+            v.isolate_experiments,
+            c.isolate_experiments
+        );
+        effective.verification.test_report = take!(
+            "verification.test_report",
+            v.test_report.clone(),
+            c.test_report.clone()
+        );
         if base.gate != candidate.gate {
             overridden.push("gate".to_owned());
         }
@@ -694,6 +714,9 @@ impl Config {
         }
         if v.signing_key.is_some() && c.signing_key.is_none() {
             candidate_relaxations.push("verification.signing_key".to_owned());
+        }
+        if v.test_report.is_some() && c.test_report.is_none() {
+            candidate_relaxations.push("verification.test_report".to_owned());
         }
         for rule in &base.policy.rules {
             if base
