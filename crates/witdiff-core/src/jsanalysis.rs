@@ -23,7 +23,6 @@
 //! shared engine compares.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -53,6 +52,8 @@ const OPERATORS: Operators = Operators {
 pub struct JsToolchain {
     program: String,
     working_directory: PathBuf,
+    /// Optional sandbox; when set, Node runs in the container.
+    sandbox: Option<crate::runner::Sandbox>,
 }
 
 impl JsToolchain {
@@ -81,7 +82,14 @@ impl JsToolchain {
         Some(Self {
             program: "node".to_owned(),
             working_directory: working_directory.to_owned(),
+            sandbox: None,
         })
+    }
+
+    /// Run Node inside the configured sandbox.
+    pub fn with_sandbox(mut self, sandbox: Option<&crate::runner::Sandbox>) -> Self {
+        self.sandbox = sandbox.cloned();
+        self
     }
 
     /// Summarize one JavaScript or TypeScript file.
@@ -103,7 +111,7 @@ impl JsToolchain {
     fn summarize_source_named(&self, source: &str, file_name: &str) -> Result<FileSummary> {
         let directory = tempfile::Builder::new()
             .prefix("witdiff-jssummary-")
-            .tempdir()
+            .tempdir_in(&self.working_directory)
             .context("failed creating a directory for the JavaScript summary")?;
 
         let tool = directory.path().join("summarizer.js");
@@ -115,18 +123,22 @@ impl JsToolchain {
         // The working directory is the *project*, not the temporary directory:
         // the parser is required from the project, so resolving it from
         // elsewhere would report every file as unanalyzable (ADR-0021).
-        let output = Command::new(&self.program)
-            .arg(tool)
-            .arg(target)
-            .arg(&self.working_directory)
-            .current_dir(&self.working_directory)
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to run `{}` to analyze JavaScript source; is Node on PATH?",
-                    self.program
-                )
-            })?;
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &[
+                tool.to_string_lossy().into_owned(),
+                target.to_string_lossy().into_owned(),
+                self.working_directory.to_string_lossy().into_owned(),
+            ],
+            &self.working_directory,
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to analyze JavaScript source; is Node on PATH?",
+                self.program
+            )
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

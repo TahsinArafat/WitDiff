@@ -434,12 +434,14 @@ Three properties are deliberately explicit rather than implied:
   rather than silently falling back to running on the host, because isolation
   that reports success while doing nothing is worse than no isolation.
 
-Coverage runs under the same sandbox: `cargo llvm-cov` is rewritten into the
-container and its profile is written inside the mounted workspace, so enabling
-coverage does not execute the candidate's build scripts on the host. The
-language-parser helpers (Python, Node, Go, Java, Ruby, PHP) still run on the
-host; sandboxing them is open, and until then a sandboxed verification of a
-non-Rust project does not contain the parser subprocess.
+Coverage and the language-parser helpers run under the same sandbox.
+`cargo llvm-cov` is rewritten into the container and its profile is written
+inside the mounted workspace, so enabling coverage does not execute the
+candidate's build scripts on the host. The Python, Node, Go, Java, Ruby and PHP
+analyzers likewise run inside the container, with their helper scripts written
+under the workspace so the container can read them. The image must carry the
+interpreter; if it does not, the analyzer reports the toolchain as unavailable
+rather than falling back to the host.
 
 It is opt-in: a project that cannot be containerized must still be verifiable,
 and nothing about the receipt changes apart from what `head_run.command`

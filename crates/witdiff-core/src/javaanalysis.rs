@@ -21,7 +21,6 @@
 //! it does not cry wolf.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -52,6 +51,8 @@ const OPERATORS: Operators = Operators {
 pub struct JavaToolchain {
     program: String,
     working_directory: PathBuf,
+    /// Optional sandbox; when set, the JDK runs in the container.
+    sandbox: Option<crate::runner::Sandbox>,
 }
 
 impl JavaToolchain {
@@ -95,7 +96,14 @@ impl JavaToolchain {
         Self {
             program: "java".to_owned(),
             working_directory: working_directory.to_owned(),
+            sandbox: None,
         }
+    }
+
+    /// Run the JDK inside the configured sandbox.
+    pub fn with_sandbox(mut self, sandbox: Option<&crate::runner::Sandbox>) -> Self {
+        self.sandbox = sandbox.cloned();
+        self
     }
 
     /// Whether a set of changed test files proves this is a Java project.
@@ -117,7 +125,7 @@ impl JavaToolchain {
     fn summarize_source(&self, source: &str) -> Result<FileSummary> {
         let directory = tempfile::Builder::new()
             .prefix("witdiff-javasummary-")
-            .tempdir()
+            .tempdir_in(&self.working_directory)
             .context("failed creating a directory for the Java summary")?;
 
         // The public class must match the filename, so the name is fixed.
@@ -126,17 +134,18 @@ impl JavaToolchain {
         let target = directory.path().join("Target.java");
         std::fs::write(&target, source).context("failed writing the Java target file")?;
 
-        let output = Command::new(&self.program)
-            .arg(format!("{SUMMARY_CLASS}.java"))
-            .arg("Target.java")
-            .current_dir(directory.path())
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to run `{}` to analyze Java source; is a JDK on PATH?",
-                    self.program
-                )
-            })?;
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &[format!("{SUMMARY_CLASS}.java"), "Target.java".to_owned()],
+            directory.path(),
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to analyze Java source; is a JDK on PATH?",
+                self.program
+            )
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

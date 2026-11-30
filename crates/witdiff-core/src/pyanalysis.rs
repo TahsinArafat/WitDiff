@@ -27,7 +27,6 @@
 //! this project exists to prevent.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -86,6 +85,8 @@ pub struct Interpreter {
     prefix: Vec<String>,
     /// Directory to run from, so a relative wrapper path resolves.
     working_directory: PathBuf,
+    /// Optional sandbox; when set, the interpreter runs in the container.
+    sandbox: Option<crate::runner::Sandbox>,
 }
 
 impl Interpreter {
@@ -123,7 +124,14 @@ impl Interpreter {
             program,
             prefix,
             working_directory: working_directory.to_owned(),
+            sandbox: None,
         })
+    }
+
+    /// Run the interpreter inside the configured sandbox.
+    pub fn with_sandbox(mut self, sandbox: Option<&crate::runner::Sandbox>) -> Self {
+        self.sandbox = sandbox.cloned();
+        self
     }
 
     /// Run the summary script against one file.
@@ -134,24 +142,27 @@ impl Interpreter {
         let script = tempfile::Builder::new()
             .prefix("witdiff-pysummary-")
             .suffix(".py")
-            .tempfile()
+            .tempfile_in(&self.working_directory)
             .context("failed creating the Python summary script")?;
         std::fs::write(script.path(), SUMMARY_SCRIPT)
             .context("failed writing the Python summary script")?;
 
-        let output = Command::new(&self.program)
-            .args(&self.prefix)
-            .arg(script.path())
-            .arg(path)
-            .current_dir(&self.working_directory)
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to run `{}` to analyze {}; is the interpreter on PATH?",
-                    self.program,
-                    path.display()
-                )
-            })?;
+        let mut args = self.prefix.clone();
+        args.push(script.path().to_string_lossy().into_owned());
+        args.push(path.to_string_lossy().into_owned());
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &args,
+            &self.working_directory,
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to analyze {}; is the interpreter on PATH?",
+                self.program,
+                path.display()
+            )
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

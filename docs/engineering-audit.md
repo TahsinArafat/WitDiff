@@ -101,9 +101,9 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
   attacker who can rewrite receipt, chain and key material is out of scope, as
   documented in `docs/threat-model.md`.
 - Sandbox is opt-in and Docker-based. A full verification now runs end to end in
-  a pinned container (`tests/sandbox_end_to_end.rs`) and coverage is sandboxed,
-  but the language-parser helpers still run on the host, and containers are not
-  a proof of safety for arbitrary hostile code.
+  a pinned container (`tests/sandbox_end_to_end.rs`); coverage and the
+  language-parser helpers are sandboxed too. Containers are not a proof of
+  safety for arbitrary hostile code, and the image must carry the toolchain.
 - Legacy receipts carry only the legacy status+digest signature; the stronger
   guarantee requires the v2 attestation and is reported as such.
 - Configuration is candidate-controlled by default; `--trusted-policy`
@@ -114,6 +114,6 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - [x] trusted-policy mode (ADR-0030), with candidate relaxation reporting
 - [x] full verification inside a pinned sandbox image, no container leak
 - [x] coverage runs inside the sandbox when configured
-- [ ] sandbox the language-parser helpers
+- [x] language-parser helpers run inside the sandbox when configured
 - [ ] independent experiment state for control vs base+tests
 - [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)

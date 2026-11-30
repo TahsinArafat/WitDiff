@@ -213,6 +213,32 @@ pub fn run(
     )
 }
 
+/// Run a short-lived helper command, inside the sandbox when one is configured.
+///
+/// Used by the language analyzers. The helper's working directory and any
+/// script it names must be inside the workspace, because that is the only path
+/// mounted into the container.
+pub fn output_with_sandbox(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    sandbox: Option<&Sandbox>,
+) -> Result<std::process::Output> {
+    let spec = CommandSpec {
+        program: program.to_owned(),
+        args: args.to_vec(),
+    };
+    let effective = match sandbox {
+        Some(sandbox) => sandbox.wrap(&spec, cwd, &container_name()),
+        None => spec,
+    };
+    Command::new(&effective.program)
+        .args(&effective.args)
+        .current_dir(cwd)
+        .output()
+        .with_context(|| format!("failed to execute helper command: {}", effective.program))
+}
+
 fn run_inner(
     spec: &CommandSpec,
     cwd: &Path,

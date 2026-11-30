@@ -27,7 +27,6 @@
 //! inverted condition entirely, so the script walks up to the enclosing `if`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -72,6 +71,8 @@ pub struct GoToolchain {
     /// The `go` program, as named by the project's test command.
     program: String,
     working_directory: PathBuf,
+    /// Optional sandbox; when set, the toolchain runs in the container.
+    sandbox: Option<crate::runner::Sandbox>,
 }
 
 impl GoToolchain {
@@ -92,7 +93,14 @@ impl GoToolchain {
         Some(Self {
             program: program.clone(),
             working_directory: working_directory.to_owned(),
+            sandbox: None,
         })
+    }
+
+    /// Run the toolchain inside the configured sandbox.
+    pub fn with_sandbox(mut self, sandbox: Option<&crate::runner::Sandbox>) -> Self {
+        self.sandbox = sandbox.cloned();
+        self
     }
 
     /// Summarize one Go file.
@@ -110,7 +118,7 @@ impl GoToolchain {
     fn summarize_source(&self, source: &str) -> Result<FileSummary> {
         let directory = tempfile::Builder::new()
             .prefix("witdiff-gosummary-")
-            .tempdir()
+            .tempdir_in(&self.working_directory)
             .context("failed creating a directory for the Go summary")?;
 
         std::fs::write(
@@ -124,18 +132,22 @@ impl GoToolchain {
         let target = directory.path().join("target.txt");
         std::fs::write(&target, source).context("failed writing the Go target file")?;
 
-        let output = Command::new(&self.program)
-            .arg("run")
-            .arg("summarize.go")
-            .arg("target.txt")
-            .current_dir(directory.path())
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to run `{}` to analyze Go source; is the toolchain on PATH?",
-                    self.program
-                )
-            })?;
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &[
+                "run".to_owned(),
+                "summarize.go".to_owned(),
+                "target.txt".to_owned(),
+            ],
+            directory.path(),
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to analyze Go source; is the toolchain on PATH?",
+                self.program
+            )
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

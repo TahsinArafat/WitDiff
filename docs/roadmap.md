@@ -285,7 +285,9 @@ release/research readiness (F).
 - [x] sandbox end to end: a full verification runs in a pinned container with no
       leak (`tests/sandbox_end_to_end.rs`)
 - [x] coverage runs in the sandbox when one is configured, not on the host
-- [ ] sandbox the language-parser helpers (they still run on the host)
+- [x] sandbox the language-parser helpers (Python, Node, Go, Java, Ruby, PHP);
+      helper scripts are written under the workspace and the image must carry
+      the interpreter
 - [ ] independent experiment state for control vs base+tests
 - [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
 

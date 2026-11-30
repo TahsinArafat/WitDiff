@@ -190,9 +190,16 @@ pub fn verify_repository(
     };
     let effective_test_command = Some(command.as_vec());
 
+    // Built once: head, control, experiment, coverage and the language
+    // analyzers must all be sandboxed identically, or the runs would not be
+    // comparable. A configured-but-empty image is refused rather than silently
+    // running on the host.
+    crate::runner::Sandbox::validate_config(&config.verification)?;
+    let sandbox = Sandbox::from_config(&config.verification);
+
     let before = repo.workspace_fingerprint(&base)?;
     let inputs_before = repo.fingerprint_inputs(&base)?;
-    let integrity_findings = collect_integrity(repo, &base, &inspect, config)?;
+    let integrity_findings = collect_integrity(repo, &base, &inspect, config, sandbox.as_ref())?;
 
     // The strong identity of the inputs, collected once from the working tree
     // the HEAD run will execute. Unlike the legacy digest this covers the
@@ -212,11 +219,6 @@ pub fn verify_repository(
 
     let timeout = config.verification.timeout_secs.map(Duration::from_secs);
     let framework = config.verification.framework()?;
-    // Built once: head, control and experiment must be sandboxed identically,
-    // or the three runs would not be comparable. A configured-but-empty image is
-    // refused here rather than silently running on the host.
-    crate::runner::Sandbox::validate_config(&config.verification)?;
-    let sandbox = Sandbox::from_config(&config.verification);
     // A test command that cannot start must not discard the run: the receipt
     // still carries every integrity finding, which was computed before this
     // point and does not depend on the command (ADR-0019).
@@ -1156,6 +1158,7 @@ fn collect_integrity(
     base: &str,
     inspect: &InspectReport,
     config: &Config,
+    sandbox: Option<&Sandbox>,
 ) -> Result<Vec<IntegrityFinding>> {
     let mut findings = Vec::new();
 
@@ -1166,13 +1169,15 @@ fn collect_integrity(
     let python_interpreter = crate::pyanalysis::Interpreter::from_test_command(
         &config.verification.test_command,
         repo.root(),
-    );
+    )
+    .map(|toolchain| toolchain.with_sandbox(sandbox));
     // Same idea for Go (ADR-0017): the toolchain is the one the project tests
     // with, so a repository that can run `go test` can run the analysis.
     let go_toolchain = crate::goanalysis::GoToolchain::from_test_command(
         &config.verification.test_command,
         repo.root(),
-    );
+    )
+    .map(|toolchain| toolchain.with_sandbox(sandbox));
     // Java too (ADR-0018). The JDK ships a parser, so a project that can
     // compile its tests can analyze them.
     //
@@ -1192,26 +1197,30 @@ fn collect_integrity(
             .iter()
             .any(|path| crate::javaanalysis::JavaToolchain::is_java_test_file(path));
         is_java.then(|| crate::javaanalysis::JavaToolchain::new(repo.root()))
-    });
+    })
+    .map(|toolchain| toolchain.with_sandbox(sandbox));
     // Ruby too (ADR-0020). `ripper` ships with the interpreter, so a project
     // that can run its tests can analyze them.
     let ruby_toolchain = crate::rubyanalysis::RubyToolchain::from_test_command(
         &config.verification.test_command,
         repo.root(),
-    );
+    )
+    .map(|toolchain| toolchain.with_sandbox(sandbox));
     // PHP too (ADR-0023). `token_get_all` ships with the interpreter, so a
     // project that can run its tests can analyze them — including a WordPress
     // plugin whose suite is a plain `phpunit` call.
     let php_toolchain = crate::phpanalysis::PhpToolchain::from_test_command(
         &config.verification.test_command,
         repo.root(),
-    );
+    )
+    .map(|toolchain| toolchain.with_sandbox(sandbox));
     // JavaScript too (ADR-0021). The parser comes from the project rather than
     // from the runtime, so the working directory matters.
     let js_toolchain = crate::jsanalysis::JsToolchain::from_test_command(
         &config.verification.test_command,
         repo.root(),
-    );
+    )
+    .map(|toolchain| toolchain.with_sandbox(sandbox));
     for path in &inspect.changed_test_files {
         let tracked = inspect
             .changed_files

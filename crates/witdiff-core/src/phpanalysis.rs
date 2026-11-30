@@ -22,6 +22,7 @@
 //! reported as a removal plus an addition rather than as a changed expectation.
 
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -72,6 +73,8 @@ const OPERATORS: Operators = Operators {
 pub struct PhpToolchain {
     program: String,
     working_directory: PathBuf,
+    /// Optional sandbox; when set, the interpreter runs in the container.
+    sandbox: Option<crate::runner::Sandbox>,
 }
 
 impl PhpToolchain {
@@ -98,7 +101,14 @@ impl PhpToolchain {
         Some(Self {
             program: "php".to_owned(),
             working_directory: working_directory.to_owned(),
+            sandbox: None,
         })
+    }
+
+    /// Run the interpreter inside the configured sandbox.
+    pub fn with_sandbox(mut self, sandbox: Option<&crate::runner::Sandbox>) -> Self {
+        self.sandbox = sandbox.cloned();
+        self
     }
 
     /// Summarize one PHP file.
@@ -119,7 +129,7 @@ impl PhpToolchain {
     pub fn summarize_source(&self, source: &str) -> Result<FileSummary> {
         let directory = tempfile::Builder::new()
             .prefix("witdiff-phpsummary-")
-            .tempdir()
+            .tempdir_in(&self.working_directory)
             .context("failed creating a directory for the PHP summary")?;
 
         let tool = directory.path().join("summarize.php");
@@ -127,17 +137,18 @@ impl PhpToolchain {
         let target = directory.path().join("target.php");
         std::fs::write(&target, source).context("failed writing the PHP target file")?;
 
-        let output = Command::new(&self.program)
-            .arg("summarize.php")
-            .arg("target.php")
-            .current_dir(directory.path())
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to run `{}` to analyze PHP source; is PHP on PATH?",
-                    self.program
-                )
-            })?;
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &["summarize.php".to_owned(), "target.php".to_owned()],
+            directory.path(),
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to analyze PHP source; is PHP on PATH?",
+                self.program
+            )
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -323,6 +334,7 @@ mod tests {
         PhpToolchain {
             program: "php".to_owned(),
             working_directory: PathBuf::from("/tmp"),
+            sandbox: None,
         }
     }
 

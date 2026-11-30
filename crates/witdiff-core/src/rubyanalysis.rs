@@ -20,7 +20,6 @@
 //! than as a changed expectation.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -51,6 +50,8 @@ const OPERATORS: Operators = Operators {
 pub struct RubyToolchain {
     program: String,
     working_directory: PathBuf,
+    /// Optional sandbox; when set, the interpreter runs in the container.
+    sandbox: Option<crate::runner::Sandbox>,
 }
 
 impl RubyToolchain {
@@ -77,7 +78,14 @@ impl RubyToolchain {
         Some(Self {
             program: "ruby".to_owned(),
             working_directory: working_directory.to_owned(),
+            sandbox: None,
         })
+    }
+
+    /// Run the interpreter inside the configured sandbox.
+    pub fn with_sandbox(mut self, sandbox: Option<&crate::runner::Sandbox>) -> Self {
+        self.sandbox = sandbox.cloned();
+        self
     }
 
     /// Summarize one Ruby file.
@@ -93,7 +101,7 @@ impl RubyToolchain {
     fn summarize_source(&self, source: &str) -> Result<FileSummary> {
         let directory = tempfile::Builder::new()
             .prefix("witdiff-rubysummary-")
-            .tempdir()
+            .tempdir_in(&self.working_directory)
             .context("failed creating a directory for the Ruby summary")?;
 
         let tool = directory.path().join("summarize.rb");
@@ -101,17 +109,18 @@ impl RubyToolchain {
         let target = directory.path().join("target.rb");
         std::fs::write(&target, source).context("failed writing the Ruby target file")?;
 
-        let output = Command::new(&self.program)
-            .arg("summarize.rb")
-            .arg("target.rb")
-            .current_dir(directory.path())
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to run `{}` to analyze Ruby source; is Ruby on PATH?",
-                    self.program
-                )
-            })?;
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &["summarize.rb".to_owned(), "target.rb".to_owned()],
+            directory.path(),
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to analyze Ruby source; is Ruby on PATH?",
+                self.program
+            )
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
