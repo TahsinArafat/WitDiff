@@ -400,6 +400,20 @@ vector that ran (`effective_test_command`). Selection never silently
 substitutes evidence: when narrowing did not happen, `test_selection` is
 `full_suite` and the reason is in `notes`.
 
+## Independent experiment state
+
+By default the pristine base control and the base+changed-tests experiment run
+sequentially in one detached worktree. That is cheaper, but a control run that
+writes a file, edits configuration, leaves a database behind or mutates a cache
+can change what the experiment sees, and the experiment is supposed to differ
+from the control only by the transplanted tests.
+
+Set `verification.isolate_experiments = true` to materialize two independent
+checkouts of the base commit: the control runs in one, the transplant is applied
+to the other, and both start from the same committed state. The two differ only
+by the transplant and any configured `base_dependency_dirs`. The default stays
+the shared worktree; isolation is opt-in because it costs a second checkout.
+
 ## Sandboxed execution
 
 `test_command` comes from the repository being verified, which means it comes

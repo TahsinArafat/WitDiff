@@ -288,7 +288,8 @@ release/research readiness (F).
 - [x] sandbox the language-parser helpers (Python, Node, Go, Java, Ruby, PHP);
       helper scripts are written under the workspace and the image must carry
       the interpreter
-- [ ] independent experiment state for control vs base+tests
+- [x] independent experiment state for control vs base+tests
+      (`verification.isolate_experiments`)
 - [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
 
 ## Explicitly postponed

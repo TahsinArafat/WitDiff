@@ -115,5 +115,5 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - [x] full verification inside a pinned sandbox image, no container leak
 - [x] coverage runs inside the sandbox when configured
 - [x] language-parser helpers run inside the sandbox when configured
-- [ ] independent experiment state for control vs base+tests
+- [x] independent experiment state for control vs base+tests
 - [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)

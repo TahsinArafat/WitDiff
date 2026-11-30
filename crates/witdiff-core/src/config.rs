@@ -160,6 +160,16 @@ pub struct VerificationConfig {
     /// as not available rather than approximated.
     #[serde(default)]
     pub coverage: bool,
+    /// Run the base control and the base+tests experiment in independent
+    /// checkouts of the base revision.
+    ///
+    /// Off by default: the two runs share one worktree sequentially, which is
+    /// cheaper. Isolation prevents a test that writes files, mutates config or
+    /// leaves a database behind in the control run from contaminating the
+    /// experiment. The two checkouts differ only by the transplant and any
+    /// configured `base_dependency_dirs`.
+    #[serde(default)]
+    pub isolate_experiments: bool,
     /// Maximum mutants attempted per run. Bounds are mandatory because mutation
     /// cost is otherwise unbounded; the truncation is deterministic.
     #[serde(default = "default_max_mutants")]
@@ -298,6 +308,7 @@ impl Default for VerificationConfig {
             sandbox_env: Vec::new(),
             sandbox_network: true,
             coverage: false,
+            isolate_experiments: false,
             max_output_bytes: 16_384,
             // Generous by default so a cold CI build is not mistaken for a hang,
             // while still bounding a truly stuck suite.

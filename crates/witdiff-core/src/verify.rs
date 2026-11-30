@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -305,29 +309,39 @@ pub fn verify_repository(
         reason = crate::model::Reason::NoDedicatedTestsChanged;
         VerificationStatus::NoChangedTests
     } else {
-        // The worktree must NOT live inside a `TempDir` when the operator asked
-        // to keep it: `TempDir` deletes its whole tree on drop, at the end of
-        // this function, so a retained worktree was removed anyway and the note
-        // named a path that no longer existed. Measured both halves — the
-        // retain ran too late, and the directory it named was inside a
-        // directory that was about to be deleted. When `--keep-worktree` is set
-        // the worktree gets its own directory that nothing else will clean up,
-        // and it is the operator's `git worktree remove` that ends it.
+        // Allocate the control and experiment directories. By default they are
+        // the same worktree, used sequentially. With `isolate_experiments` they
+        // are two independent checkouts of the base revision, so a control run
+        // that writes files, edits config or leaves a database behind cannot
+        // contaminate the experiment. The two differ only by the transplant and
+        // any configured dependency directories.
         let tmp = if options.keep_worktree {
             None
         } else {
             Some(TempDir::new().context("failed to allocate temporary verification directory")?)
         };
-        let worktree = match &tmp {
-            Some(dir) => dir.path().join("base"),
-            None => TempDir::new()
-                .context("failed to allocate retained verification directory")?
-                .keep()
-                .join("base"),
+        let allocate = |name: &str| -> Result<PathBuf> {
+            match &tmp {
+                Some(dir) => Ok(dir.path().join(name)),
+                None => Ok(TempDir::new()
+                    .context("failed to allocate retained verification directory")?
+                    .keep()
+                    .join(name)),
+            }
         };
-        // RAII: the worktree is removed on every exit path, including an early
+        let isolate = config.verification.isolate_experiments;
+        let (control_dir, experiment_dir) = if isolate {
+            (allocate("control")?, allocate("experiment")?)
+        } else {
+            let shared = allocate("base")?;
+            (shared.clone(), shared)
+        };
+        // RAII: each worktree is removed on every exit path, including an early
         // `?` from patch application or test spawning.
-        let mut guard = WorktreeGuard::create(repo, &worktree, &base)?;
+        let mut guards = vec![WorktreeGuard::create(repo, &control_dir, &base)?];
+        if experiment_dir != control_dir {
+            guards.push(WorktreeGuard::create(repo, &experiment_dir, &base)?);
+        }
 
         // Retain here, immediately, rather than at the end of a successful
         // experiment. `--keep-worktree` is a request about the *worktree*, not
@@ -342,29 +356,39 @@ pub fn verify_repository(
         // filesystem: it is written from the same value the guard will honour,
         // and there is no later step that can remove what it named.
         if options.keep_worktree {
-            let retained = guard.retain();
-            notes.push(format!("base worktree retained at {}", retained.display()));
+            for guard in &mut guards {
+                let retained = guard.retain();
+                notes.push(format!("base worktree retained at {}", retained.display()));
+            }
         }
 
         // A gitignored dependency directory does not exist in a worktree, so
         // the base control run cannot start. Link the workspace's copy in when
         // the operator configured it AND the lockfile did not change — see
         // `basedeps` for why that guard is load-bearing rather than cautious.
-        let linking = crate::basedeps::link_dependencies(
-            repo.root(),
-            &worktree,
-            &config.verification.base_dependency_dirs,
-            crate::basedeps::lockfiles_unchanged(repo, &base, &inspect.head_commit),
-        )?;
-        if let Some(note) = linking.note() {
-            notes.push(note);
+        // In the default mode both runs share one directory, so link once.
+        let mut linked: Vec<&Path> = Vec::new();
+        for directory in [&control_dir, &experiment_dir] {
+            if linked.contains(&directory.as_path()) {
+                continue;
+            }
+            linked.push(directory.as_path());
+            let linking = crate::basedeps::link_dependencies(
+                repo.root(),
+                directory,
+                &config.verification.base_dependency_dirs,
+                crate::basedeps::lockfiles_unchanged(repo, &base, &inspect.head_commit),
+            )?;
+            if let Some(note) = linking.note() {
+                notes.push(note);
+            }
         }
 
         // Control experiment: the untouched base must pass before we can attribute
         // a later failure to the transplanted regression tests.
         let control_outcome = crate::run::run_repeating(
             &command,
-            &worktree,
+            &control_dir,
             config.verification.max_output_bytes,
             timeout,
             framework,
@@ -415,8 +439,9 @@ pub fn verify_repository(
                         .collect();
 
                     let patch = repo.diff_for_paths(&base, &tracked_tests, 3)?;
-                    repo.apply_patch(&worktree, &patch)?;
-                    let untransplanted = repo.copy_untracked_files(&worktree, &untracked_tests)?;
+                    repo.apply_patch(&experiment_dir, &patch)?;
+                    let untransplanted =
+                        repo.copy_untracked_files(&experiment_dir, &untracked_tests)?;
                     blocked_tests.extend(untransplanted);
 
                     // Inline `#[cfg(test)]` modules live in production files, so
@@ -427,7 +452,7 @@ pub fn verify_repository(
                     let mut refused = Vec::new();
                     splice_inline_tests_into(
                         repo,
-                        &worktree,
+                        &experiment_dir,
                         &base,
                         &inspect.changed_files,
                         &inspect.inline_test_hints,
@@ -438,7 +463,7 @@ pub fn verify_repository(
 
                     let experiment = crate::run::run_repeating(
                         &command,
-                        &worktree,
+                        &experiment_dir,
                         config.verification.max_output_bytes,
                         timeout,
                         framework,
@@ -485,10 +510,12 @@ pub fn verify_repository(
         // `Drop` still performs best-effort removal.
         let experiment = match experiment_result {
             Ok(result) => {
-                // `--keep-worktree` already retained the guard just after it
-                // was created, so there is nothing to do here for that case.
+                // `--keep-worktree` already retained the guards just after they
+                // were created, so there is nothing to do here for that case.
                 if !options.keep_worktree {
-                    guard.remove()?;
+                    for guard in &mut guards {
+                        guard.remove()?;
+                    }
                 }
                 result
             }
