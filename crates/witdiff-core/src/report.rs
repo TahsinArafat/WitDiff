@@ -21,8 +21,20 @@ pub fn parse_report(path: &Path, framework: TestFramework) -> Option<TestExecuti
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with('{') {
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
         if let Some(evidence) = parse_pytest_json(trimmed) {
+            return Some(evidence);
+        }
+        if let Some(evidence) = parse_jest_json(trimmed) {
+            return Some(evidence);
+        }
+        if let Some(evidence) = parse_rspec_json(trimmed) {
+            return Some(evidence);
+        }
+        if let Some(evidence) = parse_go_json(trimmed) {
+            return Some(evidence);
+        }
+        if let Some(evidence) = parse_libtest_json(trimmed) {
             return Some(evidence);
         }
     }
@@ -128,6 +140,245 @@ pub fn parse_junit(xml: &str) -> Option<TestExecutionEvidence> {
         passed,
         failed,
         skipped,
+        failed_tests,
+        complete,
+    })
+}
+
+/// Parse a Jest or Vitest JSON report.
+pub fn parse_jest_json(text: &str) -> Option<TestExecutionEvidence> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let executed = value.get("numTotalTests")?.as_u64()? as usize;
+    let passed = value
+        .get("numPassedTests")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let failed = value
+        .get("numFailedTests")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let skipped = value
+        .get("numPendingTests")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    let mut failed_tests = Vec::new();
+    if let Some(suites) = value.get("testResults").and_then(|v| v.as_array()) {
+        for suite in suites {
+            let file = suite
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            if let Some(assertions) = suite.get("assertionResults").and_then(|v| v.as_array()) {
+                for assertion in assertions {
+                    if assertion.get("status").and_then(|v| v.as_str()) == Some("failed") {
+                        let name = assertion
+                            .get("fullName")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| assertion.get("title").and_then(|v| v.as_str()))
+                            .unwrap_or("")
+                            .to_owned();
+                        failed_tests.push(FailedTest {
+                            name,
+                            file: file.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Some(TestExecutionEvidence {
+        source: "jest".to_owned(),
+        discovered: Some(executed),
+        executed,
+        passed,
+        failed,
+        skipped,
+        failed_tests,
+        complete: true,
+    })
+}
+
+/// Parse an RSpec JSON report.
+pub fn parse_rspec_json(text: &str) -> Option<TestExecutionEvidence> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let examples = value.get("examples")?.as_array()?;
+    let summary = value.get("summary")?;
+    let executed = summary
+        .get("example_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(examples.len() as u64) as usize;
+    let failed = summary
+        .get("failure_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let skipped = summary
+        .get("pending_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let passed = executed.saturating_sub(failed + skipped);
+
+    let mut failed_tests = Vec::new();
+    for example in examples {
+        if example.get("status").and_then(|v| v.as_str()) == Some("failed") {
+            let name = example
+                .get("description")
+                .and_then(|v| v.as_str())
+                .or_else(|| example.get("id").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_owned();
+            let file = example
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            failed_tests.push(FailedTest { name, file });
+        }
+    }
+
+    Some(TestExecutionEvidence {
+        source: "rspec".to_owned(),
+        discovered: Some(executed),
+        executed,
+        passed,
+        failed,
+        skipped,
+        failed_tests,
+        complete: true,
+    })
+}
+
+/// Parse a `go test -json` event stream.
+pub fn parse_go_json(text: &str) -> Option<TestExecutionEvidence> {
+    use std::collections::HashSet;
+    let mut executed = HashSet::new();
+    let mut passed = HashSet::new();
+    let mut failed = HashSet::new();
+    let mut skipped = HashSet::new();
+    let mut failed_tests = Vec::new();
+    let mut saw_event = false;
+    let mut complete = true;
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            complete = false;
+            continue;
+        };
+        let Some(action) = value.get("Action").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(test) = value.get("Test").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        saw_event = true;
+        executed.insert(test.to_owned());
+        match action {
+            "pass" => {
+                passed.insert(test.to_owned());
+            }
+            "fail" => {
+                failed.insert(test.to_owned());
+                failed_tests.push(FailedTest {
+                    name: test.to_owned(),
+                    file: None,
+                });
+            }
+            "skip" => {
+                skipped.insert(test.to_owned());
+            }
+            _ => {}
+        }
+    }
+    if !saw_event {
+        return None;
+    }
+
+    Some(TestExecutionEvidence {
+        source: "go-json".to_owned(),
+        discovered: None,
+        executed: executed.len(),
+        passed: passed.len(),
+        failed: failed.len(),
+        skipped: skipped.len(),
+        failed_tests,
+        complete,
+    })
+}
+
+/// Parse a libtest JSON stream (`--format json`, nightly).
+pub fn parse_libtest_json(text: &str) -> Option<TestExecutionEvidence> {
+    let mut passed = None;
+    let mut failed = None;
+    let mut skipped = None;
+    let mut failed_tests = Vec::new();
+    let mut saw_event = false;
+    let mut complete = true;
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            complete = false;
+            continue;
+        };
+        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let event = value.get("event").and_then(|v| v.as_str()).unwrap_or("");
+        match (kind, event) {
+            ("suite", "ok") | ("suite", "failed") => {
+                saw_event = true;
+                passed = value
+                    .get("passed")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|v| v as usize)
+                    .or(passed);
+                failed = value
+                    .get("failed")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|v| v as usize)
+                    .or(failed);
+                skipped = value
+                    .get("ignored")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|v| v as usize)
+                    .or(skipped);
+            }
+            ("test", "failed") => {
+                saw_event = true;
+                failed_tests.push(FailedTest {
+                    name: value
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    file: None,
+                });
+            }
+            ("test", _) => {
+                saw_event = true;
+            }
+            _ => {}
+        }
+    }
+    if !saw_event {
+        return None;
+    }
+
+    let failed_count = failed.unwrap_or(failed_tests.len());
+    let skipped_count = skipped.unwrap_or(0);
+    let passed_count = passed.unwrap_or(0);
+    Some(TestExecutionEvidence {
+        source: "libtest".to_owned(),
+        discovered: None,
+        executed: passed_count + failed_count + skipped_count,
+        passed: passed_count,
+        failed: failed_count,
+        skipped: skipped_count,
         failed_tests,
         complete,
     })
@@ -286,5 +537,60 @@ mod tests {
             evidence.failed_tests[0].file.as_deref(),
             Some("tests/test_b.py")
         );
+    }
+
+    #[test]
+    fn jest_json_is_read() {
+        let json = r#"{"numTotalTests":3,"numPassedTests":1,"numFailedTests":1,"numPendingTests":1,
+            "testResults":[{"name":"/repo/tests/other.test.js","assertionResults":[
+                {"fullName":"other works","status":"failed"}
+            ]}]}"#;
+        let evidence = parse_jest_json(json).unwrap();
+        assert_eq!(evidence.executed, 3);
+        assert_eq!(evidence.failed, 1);
+        assert_eq!(evidence.skipped, 1);
+        assert_eq!(
+            evidence.failed_tests[0].file.as_deref(),
+            Some("/repo/tests/other.test.js")
+        );
+    }
+
+    #[test]
+    fn rspec_json_is_read() {
+        let json = r#"{"examples":[
+            {"id":"./spec/a_spec.rb[1]","description":"a works","file_path":"spec/a_spec.rb","status":"passed"},
+            {"id":"./spec/b_spec.rb[1]","description":"b fails","file_path":"spec/b_spec.rb","status":"failed"}
+        ],"summary":{"example_count":2,"failure_count":1,"pending_count":0}}"#;
+        let evidence = parse_rspec_json(json).unwrap();
+        assert_eq!(evidence.executed, 2);
+        assert_eq!(evidence.failed, 1);
+        assert_eq!(
+            evidence.failed_tests[0].file.as_deref(),
+            Some("spec/b_spec.rb")
+        );
+    }
+
+    #[test]
+    fn go_json_is_read() {
+        let json = "{\"Action\":\"run\",\"Test\":\"TestA\"}\n\
+                    {\"Action\":\"pass\",\"Test\":\"TestA\"}\n\
+                    {\"Action\":\"run\",\"Test\":\"TestB\"}\n\
+                    {\"Action\":\"fail\",\"Test\":\"TestB\"}\n";
+        let evidence = parse_go_json(json).unwrap();
+        assert_eq!(evidence.executed, 2);
+        assert_eq!(evidence.passed, 1);
+        assert_eq!(evidence.failed, 1);
+        assert_eq!(evidence.failed_tests[0].name, "TestB");
+    }
+
+    #[test]
+    fn libtest_json_is_read() {
+        let json = "{\"type\":\"test\",\"event\":\"ok\",\"name\":\"a\"}\n\
+                    {\"type\":\"test\",\"event\":\"failed\",\"name\":\"b\"}\n\
+                    {\"type\":\"suite\",\"event\":\"failed\",\"passed\":1,\"failed\":1,\"ignored\":0}\n";
+        let evidence = parse_libtest_json(json).unwrap();
+        assert_eq!(evidence.executed, 2);
+        assert_eq!(evidence.failed, 1);
+        assert_eq!(evidence.failed_tests[0].name, "b");
     }
 }

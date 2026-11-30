@@ -125,6 +125,5 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - [x] zero-test detection (HEAD and base control)
 - [x] bounded output collection
 - [x] process-group cleanup on timeout
-- [x] structured reports (JUnit/pytest JSON) + failure attribution
+- [x] structured reports (JUnit, pytest, Jest/Vitest, Go, libtest, RSpec)
 - [x] symmetric flake mode with attempt-level evidence
-- [ ] structured reports for the remaining frameworks

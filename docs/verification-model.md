@@ -468,10 +468,12 @@ records.
 
 ## Structured test evidence
 
-Set `verification.test_report` to a repository-relative report path (JUnit XML
-or pytest JSON). After each run WitDiff reads the report, records the counts and
-failed test identities on that run, and removes the file so the next run cannot
-reuse it. Counts the framework does not report are unknown, never zero.
+Set `verification.test_report` to a repository-relative report path. Supported
+shapes: JUnit XML (covers PHPUnit and Pest via `--log-junit`), pytest JSON,
+Jest/Vitest JSON, `go test -json`, libtest JSON (`--format json`), and RSpec
+JSON. After each run WitDiff reads the report, records the counts and failed
+test identities on that run, and removes the file so the next run cannot reuse
+it. Counts the framework does not report are unknown, never zero.
 
 The report is **evidence, not proof** — the candidate controls the process that
 writes it. Its main use is attribution: when the base experiment fails and the

@@ -305,7 +305,8 @@ release/research readiness (F).
 - [x] structured test-execution reports (JUnit XML, pytest JSON) with
       failure attribution to changed tests
 - [x] symmetric flake mode (repeat passing runs too; attempt-level evidence)
-- [ ] structured reports for Jest/Vitest/Go/libtest/RSpec/PHPUnit
+- [x] structured reports for Jest/Vitest, Go, libtest, RSpec; PHPUnit/Pest
+      via their JUnit output (pytest JSON and JUnit XML were already covered)
 
 ## Explicitly postponed
 
