@@ -383,11 +383,18 @@ mod tests {
             duration_ms: 1,
             stdout: String::new(),
             stderr: String::new(),
-            failure_kind: failure,
+            failure_kind: failure.clone(),
             timed_out,
             stability: crate::run::Stability::SingleRun,
             repeats: 1,
             test_evidence: None,
+            attempts: vec![crate::model::AttemptOutcome {
+                success,
+                failure_kind: failure.clone(),
+                timed_out,
+            }],
+            repeats_requested: 1,
+            sampling: "single".to_owned(),
         }
     }
 

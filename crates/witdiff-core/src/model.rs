@@ -145,6 +145,14 @@ pub struct TestExecutionEvidence {
     pub complete: bool,
 }
 
+/// The outcome of one attempt of a repeated run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptOutcome {
+    pub success: bool,
+    pub failure_kind: Option<FailureKind>,
+    pub timed_out: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResult {
     pub command: Vec<String>,
@@ -174,6 +182,19 @@ pub struct RunResult {
     /// that zero tests ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_evidence: Option<TestExecutionEvidence>,
+    /// The outcome of each attempt, in order.
+    ///
+    /// Additive in v1: empty for a receipt written before this existed.
+    #[serde(default)]
+    pub attempts: Vec<AttemptOutcome>,
+    /// How many attempts the configuration asked for.
+    #[serde(default = "one_run")]
+    pub repeats_requested: usize,
+    /// The sampling strategy: `single`, `failure_only`, or `symmetric`.
+    ///
+    /// Additive in v1; empty for an older receipt.
+    #[serde(default)]
+    pub sampling: String,
 }
 
 fn single_run() -> crate::run::Stability {
@@ -911,6 +932,13 @@ impl RunResult {
             stability: crate::run::Stability::SingleRun,
             repeats: 0,
             test_evidence: None,
+            attempts: vec![AttemptOutcome {
+                success: false,
+                failure_kind: Some(FailureKind::SpawnFailure),
+                timed_out: false,
+            }],
+            repeats_requested: 0,
+            sampling: "single".to_owned(),
         }
     }
 

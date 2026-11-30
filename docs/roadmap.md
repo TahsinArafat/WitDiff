@@ -304,8 +304,8 @@ release/research readiness (F).
 - [x] process-group kill so a timeout terminates descendants
 - [x] structured test-execution reports (JUnit XML, pytest JSON) with
       failure attribution to changed tests
+- [x] symmetric flake mode (repeat passing runs too; attempt-level evidence)
 - [ ] structured reports for Jest/Vitest/Go/libtest/RSpec/PHPUnit
-- [ ] symmetric flake mode (repeat passing runs too)
 
 ## Explicitly postponed
 

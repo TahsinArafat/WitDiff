@@ -239,6 +239,7 @@ pub fn verify_repository(
         framework,
         sandbox.as_ref(),
         repeats,
+        config.verification.flake_symmetric,
     );
     if let Ok(outcome) = &mut head_outcome {
         attach_test_report(
@@ -425,6 +426,7 @@ pub fn verify_repository(
             framework,
             sandbox.as_ref(),
             repeats,
+            config.verification.flake_symmetric,
         );
         if let Ok(outcome) = &mut control_outcome {
             attach_test_report(
@@ -529,6 +531,7 @@ pub fn verify_repository(
                             framework,
                             sandbox.as_ref(),
                             repeats,
+                            config.verification.flake_symmetric,
                         )?;
                         attach_test_report(
                             &mut experiment.result,

@@ -9,7 +9,7 @@ use std::{
 use anyhow::{bail, Context, Result};
 
 use crate::framework::TestFramework;
-use crate::model::{FailureKind, RunResult};
+use crate::model::{AttemptOutcome, FailureKind, RunResult};
 
 #[derive(Debug, Clone)]
 pub struct CommandSpec {
@@ -381,13 +381,20 @@ fn finish(
         duration_ms: started.elapsed().as_millis(),
         stdout,
         stderr,
-        failure_kind,
+        failure_kind: failure_kind.clone(),
         timed_out,
         // `run` takes one sample. `crate::run::run_repeating` is what sets
         // these to something else, so a direct caller gets the honest default.
         stability: crate::run::Stability::SingleRun,
         repeats: 1,
         test_evidence: None,
+        attempts: vec![AttemptOutcome {
+            success,
+            failure_kind: failure_kind.clone(),
+            timed_out,
+        }],
+        repeats_requested: 1,
+        sampling: "single".to_owned(),
     })
 }
 

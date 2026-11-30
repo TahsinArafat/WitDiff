@@ -69,6 +69,14 @@ pub struct VerificationConfig {
     /// it still passes.
     #[serde(default = "one")]
     pub flake_repeats: usize,
+    /// Repeat **passing** runs too, not only failures.
+    ///
+    /// Off by default (failure-only, the cheaper behaviour). Symmetric sampling
+    /// can reveal a lucky green that failure-only sampling cannot see; the
+    /// retained result is still a failure if any attempt failed, and mixed
+    /// outcomes are `unstable`, never evidence.
+    #[serde(default)]
+    pub flake_symmetric: bool,
     /// Dependency directories to make available to the base worktree.
     ///
     /// The base experiment runs in a `git worktree`, which contains only
@@ -309,6 +317,7 @@ impl Default for VerificationConfig {
             // repository once the full-suite path is understood.
             targeted_test_selection: false,
             flake_repeats: 1,
+            flake_symmetric: false,
             // Empty by default: linking a dependency directory into the base
             // worktree changes what the base experiment executes, so it is
             // opted into per repository rather than guessed.

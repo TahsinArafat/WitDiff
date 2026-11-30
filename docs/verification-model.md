@@ -532,6 +532,13 @@ one draw from an unstable distribution.
 `verification.flake_repeats` (default `1`, which is the previous behaviour)
 repeats a **failing** run and reports disagreement instead of evidence.
 
+Set `verification.flake_symmetric = true` to repeat **passing** runs too. This
+can reveal a lucky green that failure-only sampling cannot see. The retained
+result is still a failure if any attempt failed, and mixed outcomes are
+`unstable`, never evidence. Each run records its attempts (outcome, failure
+kind, timeout), how many were requested, and the sampling strategy
+(`single`/`failure_only`/`symmetric`).
+
 Why only failures: a passing run has nothing to distinguish, and repeating it
 would double the cost of the ordinary case to learn that it still passes. A
 failure is where the two explanations — a real regression and a flake — are both

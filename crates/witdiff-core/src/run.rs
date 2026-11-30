@@ -26,7 +26,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::framework::TestFramework;
-use crate::model::RunResult;
+use crate::model::{AttemptOutcome, RunResult};
 use crate::runner::Sandbox;
 
 /// How consistent a command's outcome was across repeats.
@@ -90,6 +90,7 @@ pub fn run_with_repeats(
     max_output_bytes: usize,
     timeout: Duration,
     repeats: usize,
+    symmetric: bool,
 ) -> Result<RunOutcome> {
     run_with_repeats_inner(
         command,
@@ -99,6 +100,7 @@ pub fn run_with_repeats(
         repeats,
         TestFramework::Cargo,
         None,
+        symmetric,
     )
 }
 
@@ -113,6 +115,7 @@ pub fn run_repeating(
     framework: TestFramework,
     sandbox: Option<&Sandbox>,
     repeats: usize,
+    symmetric: bool,
 ) -> Result<RunOutcome> {
     run_impl(
         spec,
@@ -122,9 +125,11 @@ pub fn run_repeating(
         framework,
         sandbox,
         repeats,
+        symmetric,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_with_repeats_inner(
     command: &[String],
     cwd: &Path,
@@ -133,6 +138,7 @@ fn run_with_repeats_inner(
     repeats: usize,
     framework: TestFramework,
     sandbox: Option<&Sandbox>,
+    symmetric: bool,
 ) -> Result<RunOutcome> {
     let spec = crate::runner::CommandSpec::from_vec(command.to_vec())?;
     run_impl(
@@ -143,9 +149,11 @@ fn run_with_repeats_inner(
         framework,
         sandbox,
         repeats,
+        symmetric,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_impl(
     spec: &crate::runner::CommandSpec,
     cwd: &Path,
@@ -154,30 +162,65 @@ fn run_impl(
     framework: TestFramework,
     sandbox: Option<&Sandbox>,
     repeats: usize,
+    symmetric: bool,
 ) -> Result<RunOutcome> {
     let wanted = repeats.max(1);
+    let sampling = if symmetric {
+        "symmetric"
+    } else if wanted > 1 {
+        "failure_only"
+    } else {
+        "single"
+    };
 
     let mut result = crate::runner::run(spec, cwd, max_output_bytes, timeout, framework, sandbox)?;
     let mut repeat_count = 1usize;
     let mut successes = usize::from(result.success);
+    let mut attempts = vec![attempt_of(&result)];
+    let mut first_failure = (!result.success).then(|| result.clone());
 
-    // Already green: nothing to distinguish, so stop. Repeating a pass spends
-    // the suite's cost again to learn that it still passes.
-    //
-    // A timeout is not repeated either. A suite that does not terminate has
-    // already decided nothing, and running it again to confirm a hang would
-    // multiply the deadline rather than sharpen the evidence.
-    while !result.success && !result.timed_out && repeat_count < wanted {
-        let next = crate::runner::run(spec, cwd, max_output_bytes, timeout, framework, sandbox)?;
-        repeat_count += 1;
-        if next.success {
-            successes += 1;
-            // Unstable: the first result is kept, so a lucky pass cannot stand
-            // as evidence. `next` is deliberately not what is returned.
+    if symmetric {
+        // Repeat every run, including passes: a lucky green is exactly what
+        // failure-only sampling cannot see.
+        while repeat_count < wanted {
+            let next =
+                crate::runner::run(spec, cwd, max_output_bytes, timeout, framework, sandbox)?;
+            repeat_count += 1;
+            if next.success {
+                successes += 1;
+            } else if first_failure.is_none() {
+                first_failure = Some(next.clone());
+            }
+            attempts.push(attempt_of(&next));
+            result = next;
+        }
+    } else {
+        // Already green: nothing to distinguish, so stop. Repeating a pass
+        // spends the suite's cost to learn that it still passes.
+        //
+        // A timeout is not repeated either. A suite that does not terminate has
+        // already decided nothing, and running it again would multiply the
+        // deadline rather than sharpen the evidence.
+        while !result.success && !result.timed_out && repeat_count < wanted {
+            let next =
+                crate::runner::run(spec, cwd, max_output_bytes, timeout, framework, sandbox)?;
+            repeat_count += 1;
+            if next.success {
+                successes += 1;
+                // Unstable: the first result is kept, so a lucky pass cannot
+                // stand as evidence. `next` is deliberately not returned.
+            }
+            attempts.push(attempt_of(&next));
         }
     }
 
-    let stability = if repeat_count == 1 {
+    let stability = if symmetric {
+        if successes == repeat_count || successes == 0 {
+            Stability::Stable
+        } else {
+            Stability::Unstable
+        }
+    } else if repeat_count == 1 {
         Stability::SingleRun
     } else if successes == 0 {
         Stability::Stable
@@ -188,6 +231,12 @@ fn run_impl(
     } else {
         Stability::Unstable
     };
+
+    if symmetric && !(stability == Stability::Stable && successes == repeat_count) {
+        // Prefer a real failure over the last sample, which may have been a
+        // pass, so the retained result never reads as green by accident.
+        result = first_failure.clone().unwrap_or(result);
+    }
 
     if stability == Stability::Unstable {
         // A consumer must not read a passed run out of this result, so it is
@@ -201,6 +250,9 @@ fn run_impl(
     // three agreeing runs — the field existed and never held anything.
     result.stability = stability;
     result.repeats = repeat_count;
+    result.repeats_requested = wanted;
+    result.sampling = sampling.to_owned();
+    result.attempts = attempts;
 
     Ok(RunOutcome {
         result,
@@ -208,6 +260,14 @@ fn run_impl(
         observed_successes: successes,
         stability,
     })
+}
+
+fn attempt_of(result: &RunResult) -> AttemptOutcome {
+    AttemptOutcome {
+        success: result.success,
+        failure_kind: result.failure_kind.clone(),
+        timed_out: result.timed_out,
+    }
 }
 
 #[cfg(test)]

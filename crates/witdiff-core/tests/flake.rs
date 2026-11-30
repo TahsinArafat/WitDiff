@@ -42,12 +42,17 @@ exit 0
 "#;
 
 fn run_in(dir: &Path, script: &str, repeats: usize) -> RunOutcome {
+    run_in_mode(dir, script, repeats, false)
+}
+
+fn run_in_mode(dir: &Path, script: &str, repeats: usize, symmetric: bool) -> RunOutcome {
     witdiff_core::run::run_with_repeats(
         &["sh".to_owned(), "-c".to_owned(), script.to_owned()],
         dir,
         8192,
         std::time::Duration::from_secs(30),
         repeats,
+        symmetric,
     )
     .expect("the command should run")
 }
@@ -162,4 +167,35 @@ fn repeats_are_independent_observations() {
         "four runs of an alternating command produce exactly two of each; a \
          cached or reused run would not"
     );
+}
+
+/// Symmetric sampling repeats a passing run and can call it stable, which
+/// failure-only sampling deliberately cannot.
+#[test]
+fn symmetric_sampling_confirms_a_passing_run() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let outcome = run_in_mode(dir.path(), ALWAYS_PASSES, 3, true);
+
+    assert_eq!(outcome.stability, Stability::Stable);
+    assert_eq!(outcome.repeats, 3);
+    assert_eq!(outcome.result.attempts.len(), 3);
+    assert_eq!(outcome.result.sampling, "symmetric");
+    assert_eq!(outcome.result.repeats_requested, 3);
+    assert!(outcome.result.success);
+}
+
+/// A lucky pass in a mixed symmetric sample is not evidence.
+#[test]
+fn symmetric_sampling_reports_mixed_outcomes_as_unstable() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let outcome = run_in_mode(dir.path(), ALTERNATING, 2, true);
+
+    assert_eq!(outcome.stability, Stability::Unstable);
+    assert_eq!(outcome.repeats, 2);
+    assert_eq!(outcome.result.attempts.len(), 2);
+    assert!(
+        !outcome.result.success,
+        "an unstable result must not read as green"
+    );
+    assert_eq!(outcome.result.sampling, "symmetric");
 }
