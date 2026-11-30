@@ -99,6 +99,7 @@ fn file_modified_during_finalization_is_signed_consistently() {
             requested_base: Some("HEAD".into()),
             command: None,
             keep_worktree: false,
+            trusted_policy: false,
             after_evidence_hook: Some(hook),
         },
     )

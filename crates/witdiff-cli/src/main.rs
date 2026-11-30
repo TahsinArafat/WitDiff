@@ -112,6 +112,13 @@ enum Commands {
         /// consumer gets correctly escaped annotations (ADR-0013).
         #[arg(long)]
         github_annotations: bool,
+        /// Derive security-relevant configuration from the base revision.
+        ///
+        /// The candidate's `witdiff.toml` is still read and reported, but it
+        /// cannot weaken the test command, classification, integrity policy,
+        /// gate, sandbox or signing settings. See ADR-0030.
+        #[arg(long)]
+        trusted_policy: bool,
     },
     /// Print the most recent receipt.
     Receipt {
@@ -176,6 +183,7 @@ fn run() -> Result<ExitCode> {
             fail_on_no_changed_tests,
             github_annotations,
             install_toolchains,
+            trusted_policy,
         } => verify(
             &start,
             VerifyArgs {
@@ -189,6 +197,7 @@ fn run() -> Result<ExitCode> {
                 fail_on_no_changed_tests,
                 github_annotations,
                 install_toolchains,
+                trusted_policy,
             },
         ),
         Commands::Receipt {
@@ -370,6 +379,7 @@ struct VerifyArgs {
     fail_on_no_changed_tests: bool,
     github_annotations: bool,
     install_toolchains: bool,
+    trusted_policy: bool,
 }
 
 fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
@@ -384,6 +394,7 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
         fail_on_no_changed_tests,
         github_annotations,
         install_toolchains,
+        trusted_policy,
     } = args;
     let repo = GitRepo::discover(start)?;
     let config = Config::load(repo.root())?;
@@ -457,6 +468,7 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
             requested_base: base,
             command,
             keep_worktree,
+            trusted_policy,
             after_evidence_hook: None,
         },
     )?;

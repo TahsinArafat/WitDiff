@@ -43,14 +43,17 @@ integrity findings remaining in the receipt when a `[policy]` waiver stops them
 blocking; a stale workspace being downgraded regardless of a passing command;
 sandbox misconfiguration being refused rather than silently falling back to host.
 
-**Limitations (Milestone A):** configuration and policy are loaded from the
+**Limitations:** by default configuration and policy are loaded from the
 candidate working tree. A candidate that controls `witdiff.toml` can narrow
 `test_globs`, weaken `[policy]`, select `base = "HEAD"` (yielding
 `no_changed_tests`, which passes the default gate), or disable the sandbox.
-Trusted-policy mode — deriving security-relevant config from the immutable base or
-an operator source — is Milestone B and is **not** implemented. Until then, run
-WitDiff in CI with a repository-controlled config that the candidate cannot edit,
-or treat a candidate-modified `witdiff.toml` as part of the change under review.
+**Trusted-policy mode** (`--trusted-policy`, ADR-0030) closes this: security
+settings come from the base revision's committed `witdiff.toml`, the candidate's
+values are reported but not authoritative, and a base that resolves to `HEAD` is
+refused. It is opt-in, so local uncommitted verification is unchanged; enable it
+in CI where the base branch is operator-controlled. The guarantee is only as
+strong as the base: a candidate who controls the target branch controls the
+policy.
 
 ## Scenario 3 — Potentially hostile pull request
 

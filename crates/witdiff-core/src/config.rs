@@ -502,6 +502,227 @@ impl Config {
     }
 }
 
+/// What trusted-policy mode overrode, and what the candidate tried to relax.
+///
+/// Recorded in the receipt so a reader can see that the effective policy came
+/// from the base revision rather than from the change under review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedPolicyReport {
+    /// The immutable base commit the policy was read from.
+    pub base_commit: String,
+    /// Where the policy came from, e.g. `base:<sha>:witdiff.toml`.
+    pub source: String,
+    /// Security-relevant fields whose candidate value was replaced.
+    #[serde(default)]
+    pub overridden: Vec<String>,
+    /// Candidate settings that would have relaxed the base policy.
+    #[serde(default)]
+    pub candidate_relaxations: Vec<String>,
+}
+
+impl Config {
+    /// Resolve the effective configuration for a trusted verification.
+    ///
+    /// Security-relevant settings come from the base revision's committed
+    /// `witdiff.toml`, which the candidate cannot edit. The candidate's values
+    /// are still loaded and reported, but they do not weaken the base policy.
+    /// Non-security settings (language, mutation, coverage) stay candidate-owned.
+    pub fn load_trusted(
+        base_text: Option<&str>,
+        candidate: &Config,
+        base_sha: &str,
+    ) -> Result<(Config, TrustedPolicyReport)> {
+        let Some(text) = base_text else {
+            anyhow::bail!(
+                "trusted policy requires a committed witdiff.toml at the base revision \
+                 {base_sha}; commit one, or run without --trusted-policy"
+            );
+        };
+        let base: Config = toml::from_str(text)
+            .with_context(|| format!("invalid witdiff.toml at base revision {base_sha}"))?;
+        let mut effective = candidate.clone();
+        let mut overridden = Vec::new();
+        let mut candidate_relaxations = Vec::new();
+
+        macro_rules! take {
+            ($name:expr, $base_value:expr, $candidate_value:expr) => {{
+                let base_value = $base_value;
+                let candidate_value = $candidate_value;
+                if base_value != candidate_value {
+                    overridden.push($name.to_owned());
+                }
+                base_value
+            }};
+        }
+
+        let v = &base.verification;
+        let c = &candidate.verification;
+        effective.verification.base = take!("verification.base", v.base.clone(), c.base.clone());
+        effective.verification.test_command = take!(
+            "verification.test_command",
+            v.test_command.clone(),
+            c.test_command.clone()
+        );
+        effective.verification.test_globs = take!(
+            "verification.test_globs",
+            v.test_globs.clone(),
+            c.test_globs.clone()
+        );
+        effective.verification.extra_test_paths = take!(
+            "verification.extra_test_paths",
+            v.extra_test_paths.clone(),
+            c.extra_test_paths.clone()
+        );
+        effective.verification.framework = take!(
+            "verification.framework",
+            v.framework.clone(),
+            c.framework.clone()
+        );
+        effective.verification.block_on_integrity_findings = take!(
+            "verification.block_on_integrity_findings",
+            v.block_on_integrity_findings,
+            c.block_on_integrity_findings
+        );
+        effective.verification.targeted_test_selection = take!(
+            "verification.targeted_test_selection",
+            v.targeted_test_selection,
+            c.targeted_test_selection
+        );
+        effective.verification.timeout_secs =
+            take!("verification.timeout_secs", v.timeout_secs, c.timeout_secs);
+        effective.verification.flake_repeats = take!(
+            "verification.flake_repeats",
+            v.flake_repeats,
+            c.flake_repeats
+        );
+        effective.verification.max_output_bytes = take!(
+            "verification.max_output_bytes",
+            v.max_output_bytes,
+            c.max_output_bytes
+        );
+        effective.verification.base_dependency_dirs = take!(
+            "verification.base_dependency_dirs",
+            v.base_dependency_dirs.clone(),
+            c.base_dependency_dirs.clone()
+        );
+        effective.verification.sandbox_image = take!(
+            "verification.sandbox_image",
+            v.sandbox_image.clone(),
+            c.sandbox_image.clone()
+        );
+        effective.verification.sandbox_env = take!(
+            "verification.sandbox_env",
+            v.sandbox_env.clone(),
+            c.sandbox_env.clone()
+        );
+        effective.verification.sandbox_network = take!(
+            "verification.sandbox_network",
+            v.sandbox_network,
+            c.sandbox_network
+        );
+        effective.verification.signing_key = take!(
+            "verification.signing_key",
+            v.signing_key.clone(),
+            c.signing_key.clone()
+        );
+        effective.verification.signing_failure_exit_code = take!(
+            "verification.signing_failure_exit_code",
+            v.signing_failure_exit_code,
+            c.signing_failure_exit_code
+        );
+        effective.verification.max_mutants =
+            take!("verification.max_mutants", v.max_mutants, c.max_mutants);
+        effective.verification.max_mutants_per_function = take!(
+            "verification.max_mutants_per_function",
+            v.max_mutants_per_function,
+            c.max_mutants_per_function
+        );
+        if base.gate != candidate.gate {
+            overridden.push("gate".to_owned());
+        }
+        effective.gate = base.gate.clone();
+        if base.policy != candidate.policy {
+            overridden.push("policy".to_owned());
+        }
+        effective.policy = base.policy.clone();
+
+        // Record the settings a candidate would have used to weaken the base.
+        if v.block_on_integrity_findings && !c.block_on_integrity_findings {
+            candidate_relaxations.push("verification.block_on_integrity_findings".to_owned());
+        }
+        if base.gate.strict && !candidate.gate.strict {
+            candidate_relaxations.push("gate.strict".to_owned());
+        }
+        if base.gate.fail_on_no_changed_tests && !candidate.gate.fail_on_no_changed_tests {
+            candidate_relaxations.push("gate.fail_on_no_changed_tests".to_owned());
+        }
+        if base.gate.require_signature && !candidate.gate.require_signature {
+            candidate_relaxations.push("gate.require_signature".to_owned());
+        }
+        let base_image = v
+            .sandbox_image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let candidate_image = c
+            .sandbox_image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if base_image.is_some() && candidate_image.is_none() {
+            candidate_relaxations.push("verification.sandbox_image".to_owned());
+        }
+        if c.base.as_deref() == Some("HEAD") && v.base.as_deref() != Some("HEAD") {
+            candidate_relaxations.push("verification.base".to_owned());
+        }
+        if v.flake_repeats > c.flake_repeats {
+            candidate_relaxations.push("verification.flake_repeats".to_owned());
+        }
+        if v.max_output_bytes > c.max_output_bytes {
+            candidate_relaxations.push("verification.max_output_bytes".to_owned());
+        }
+        if v.signing_key.is_some() && c.signing_key.is_none() {
+            candidate_relaxations.push("verification.signing_key".to_owned());
+        }
+        for rule in &base.policy.rules {
+            if base
+                .policy
+                .blocks(&rule.rule, "", crate::model::Severity::High)
+                && !candidate
+                    .policy
+                    .blocks(&rule.rule, "", crate::model::Severity::High)
+            {
+                candidate_relaxations.push(format!("policy.rule:{}", rule.rule));
+            }
+        }
+        // A candidate-added warn/ignore override is itself a relaxation attempt,
+        // even when the base policy did not name the rule explicitly.
+        for rule in &candidate.policy.rules {
+            if rule.weight != crate::policy::Weight::Block {
+                candidate_relaxations.push(format!("policy.rule:{}", rule.rule));
+            }
+        }
+        for ignored in &candidate.policy.ignore_paths {
+            candidate_relaxations.push(format!("policy.ignore_path:{}", ignored.path));
+        }
+
+        overridden.sort();
+        overridden.dedup();
+        candidate_relaxations.sort();
+        candidate_relaxations.dedup();
+
+        Ok((
+            effective,
+            TrustedPolicyReport {
+                base_commit: base_sha.to_owned(),
+                source: format!("base:{base_sha}:witdiff.toml"),
+                overridden,
+                candidate_relaxations,
+            },
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TestMatcher {
     globs: GlobSet,

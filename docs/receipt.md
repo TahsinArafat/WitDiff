@@ -99,6 +99,9 @@ receipts also carry:
   added, untracked, deleted, binary and symlinked inputs, inline `#[cfg(test)]`
   bytes, the effective command, the test-selection mode and the
   outcome-affecting configuration.
+- `trusted_policy` — present only in trusted mode (`--trusted-policy`, ADR-0030):
+  the base commit the policy came from, every field overridden from the
+  candidate's config, and every candidate relaxation attempt.
 
 `inputs_digest` is authoritative when present. `witdiff receipt` recomputes it
 from the **recorded** manifest and effective command, so editing `witdiff.toml`

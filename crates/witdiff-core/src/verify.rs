@@ -24,6 +24,12 @@ pub struct VerifyOptions {
     pub requested_base: Option<String>,
     pub command: Option<CommandSpec>,
     pub keep_worktree: bool,
+    /// Derive security-relevant configuration from the base revision.
+    ///
+    /// When set, the candidate's `witdiff.toml` may be inspected and reported
+    /// but cannot weaken the test command, classification, integrity policy,
+    /// gate, sandbox or signing configuration. See ADR-0030.
+    pub trusted_policy: bool,
     /// Test-only hook invoked after the evidence runs but before the final
     /// freshness snapshot.
     ///
@@ -42,6 +48,7 @@ impl std::fmt::Debug for VerifyOptions {
             .field("requested_base", &self.requested_base)
             .field("command", &self.command)
             .field("keep_worktree", &self.keep_worktree)
+            .field("trusted_policy", &self.trusted_policy)
             .field("after_evidence_hook", &self.after_evidence_hook.is_some())
             .finish()
     }
@@ -65,12 +72,22 @@ pub fn inspect_repository(
     requested_base: Option<&str>,
 ) -> Result<InspectReport> {
     let base = repo.choose_base(requested_base.or(config.verification.base.as_deref()))?;
-    // Resolve once: every operational read of the base uses the immutable
-    // commit, so a branch that moves mid-run cannot split the experiment across
-    // two revisions. The name is retained only for display.
     let base_commit = repo.resolve_revision(&base)?;
+    inspect_with_resolved_base(repo, config, &base, &base_commit)
+}
+
+/// Inspect a repository against an already-resolved base.
+///
+/// `base` is kept for display; `base_commit` is the immutable SHA every
+/// operational read uses.
+fn inspect_with_resolved_base(
+    repo: &GitRepo,
+    config: &Config,
+    base: &str,
+    base_commit: &str,
+) -> Result<InspectReport> {
     let matcher = config.test_matcher()?;
-    let changed_files = repo.changed_files(&base_commit, &matcher)?;
+    let changed_files = repo.changed_files(base_commit, &matcher)?;
     let changed_test_files = changed_files
         .iter()
         .filter(|f| f.is_test && !matches!(f.kind, ChangeKind::Deleted))
@@ -81,12 +98,12 @@ pub fn inspect_repository(
         .filter(|f| !f.is_test && !is_tool_config(&f.path))
         .map(|f| f.path.clone())
         .collect();
-    let inline_test_hints = repo.inline_test_hints(&base_commit, &changed_files)?;
+    let inline_test_hints = repo.inline_test_hints(base_commit, &changed_files)?;
 
     Ok(InspectReport {
         repo_root: repo.root().display().to_string(),
-        base,
-        base_commit,
+        base: base.to_owned(),
+        base_commit: base_commit.to_owned(),
         head_commit: repo.head_commit()?,
         workspace_dirty: repo.is_dirty()?,
         changed_files,
@@ -101,15 +118,43 @@ pub fn verify_repository(
     config: &Config,
     options: VerifyOptions,
 ) -> Result<Receipt> {
-    let inspect = inspect_repository(repo, config, options.requested_base.as_deref())?;
+    // Resolve the base before loading policy: trusted mode reads the policy from
+    // the base revision, so the base must be known first.
+    let requested_base = options
+        .requested_base
+        .clone()
+        .or_else(|| config.verification.base.clone());
+    let base_name = repo.choose_base(requested_base.as_deref())?;
+    let base_sha = repo.resolve_revision(&base_name)?;
+    let (effective_config, trusted_policy_report) = if options.trusted_policy {
+        if base_sha == repo.head_commit()? {
+            anyhow::bail!(
+                "trusted verification refuses a base that resolves to HEAD; the base must be \
+                 an operator-approved commit, not the change under review"
+            );
+        }
+        let base_text = repo.show_file_at(&base_sha, "witdiff.toml")?;
+        let (config, report) = Config::load_trusted(base_text.as_deref(), config, &base_sha)?;
+        (config, Some(report))
+    } else {
+        (config.clone(), None)
+    };
+    let config = &effective_config;
+    let inspect = inspect_with_resolved_base(repo, config, &base_name, &base_sha)?;
     // `base_ref` is for display and the legacy digest (whose bytes must stay
     // stable for old receipts); `base` is the immutable commit every
     // operational read and the strong input manifest use.
     let base_ref = inspect.base.clone();
     let base = inspect.base_commit.clone();
-    let configured = match options.command {
-        Some(command) => command,
-        None => CommandSpec::from_vec(config.verification.test_command.clone())?,
+    let configured = if options.trusted_policy {
+        // A command override is candidate-influenced through MCP; trusted mode
+        // uses the base revision's command.
+        CommandSpec::from_vec(config.verification.test_command.clone())?
+    } else {
+        match options.command {
+            Some(command) => command,
+            None => CommandSpec::from_vec(config.verification.test_command.clone())?,
+        }
     };
 
     // Decide once, before any evidence is collected, so the head, control and
@@ -811,6 +856,7 @@ pub fn verify_repository(
         input_manifest: Some(input_manifest),
         signature: None,
         attestation: None,
+        trusted_policy: trusted_policy_report,
         mutation,
         coverage,
         environment,

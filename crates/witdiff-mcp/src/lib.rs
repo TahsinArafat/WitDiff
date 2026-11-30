@@ -269,6 +269,7 @@ impl Server {
                 requested_base: string_arg(arguments, "base"),
                 command,
                 keep_worktree: false,
+                trusted_policy: bool_arg(arguments, "trusted_policy"),
                 after_evidence_hook: None,
             },
         )?;

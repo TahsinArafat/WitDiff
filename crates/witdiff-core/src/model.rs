@@ -1084,6 +1084,13 @@ pub struct Receipt {
     /// optional; a verifier that finds it should prefer it and say so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation: Option<Attestation>,
+    /// The trusted-policy report, when verification ran in trusted mode.
+    ///
+    /// Additive in v1 and optional. Present only when the effective
+    /// security-relevant configuration was derived from the base revision; it
+    /// records what was overridden and what the candidate tried to relax.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_policy: Option<crate::config::TrustedPolicyReport>,
     /// Whether a signing key was configured for this run.
     ///
     /// Additive in v1 and omitted when signing was not requested. Recorded so

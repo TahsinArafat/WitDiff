@@ -61,7 +61,7 @@ pub struct RuleOverride {
 }
 
 /// A path pattern whose findings are waived, with the rule set it applies to.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyConfig {
     /// Per-rule weight overrides.
     ///

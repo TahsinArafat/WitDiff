@@ -54,11 +54,23 @@ rules, so the signed status is always the persisted status. An unsigned receipt
 is a fact, not a failure, unless `require_signature` or
 `signing_failure_exit_code` says otherwise.
 
+## Trusted-policy mode
+
+With `--trusted-policy` (or `trusted_policy: true` over MCP), security-relevant
+configuration is read from the base revision's committed `witdiff.toml`, not the
+candidate's. The candidate's values are still loaded and reported, but they
+cannot weaken the test command, classification, integrity policy, gate, sandbox
+or signing settings. A base that resolves to `HEAD` is refused, and a missing
+base config is an error. The receipt's `trusted_policy` field records the base
+commit, every overridden field, and every candidate relaxation attempt. The mode
+is opt-in; the guarantee is only as strong as the base branch (ADR-0030).
+
 ## What is explicitly not guaranteed
 
 - Container isolation is opt-in, Docker-based, and not a proof of safety for
   arbitrary hostile code; coverage and parser helpers are not yet sandboxed.
 - The provenance chain is locally consistent, not externally anchored or
   non-repudiable.
-- A candidate that controls `witdiff.toml` controls policy until trusted-policy
-  mode ships (Milestone B).
+- Trusted-policy mode protects the policy, not the process: a candidate who
+  controls the base branch controls the policy, and the candidate's code still
+  runs (sandboxed only if configured).

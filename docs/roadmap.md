@@ -270,11 +270,20 @@ The P0 evidence-integrity work in `docs/engineering-audit.md`:
 - [x] untransplantable untracked tests reported as incomplete
 - [x] atomic provenance append; broken chain surfaced and fails a passing gate
 
-Still open (later milestones): trusted-policy mode and sandbox end-to-end
+Still open (later milestones): sandbox end-to-end isolation and experiment-state
 isolation (B), structured test evidence / zero-test detection / bounded output
 and process-tree cleanup (C), the adversarial benchmark and CI matrix (D),
 non-Rust selection/mutation, mock detection, Codex and MCP hardening (E), and
 release/research readiness (F).
+
+## Trusted execution (Milestone B) — in progress
+
+- [x] trusted-policy mode: security-relevant config from the base revision,
+      candidate relaxations reported, base resolving to `HEAD` refused
+      (ADR-0030)
+- [ ] sandbox end-to-end with a pinned image; sandbox coverage/parsers
+- [ ] independent experiment state for control vs base+tests
+- [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
 
 ## Explicitly postponed
 
