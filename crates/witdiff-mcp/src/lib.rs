@@ -269,8 +269,23 @@ impl Server {
                 requested_base: string_arg(arguments, "base"),
                 command,
                 keep_worktree: false,
+                after_evidence_hook: None,
             },
         )?;
+
+        // Defensive: MCP must not return a receipt that contradicts itself, even
+        // if a future caller constructs one outside `verify_repository`.
+        if let Err(violations) = witdiff_core::model::validate_receipt(
+            &receipt,
+            witdiff_core::model::ValidationMode::Loaded,
+        ) {
+            let detail = violations
+                .iter()
+                .map(|violation| format!("{}: {}", violation.code, violation.detail))
+                .collect::<Vec<_>>()
+                .join("; ");
+            anyhow::bail!("refusing to return an inconsistent receipt: {detail}");
+        }
 
         // The gate verdict comes from the same function the CLI and CI use, so
         // MCP cannot disagree with them (ADR-0013). The committed policy is a

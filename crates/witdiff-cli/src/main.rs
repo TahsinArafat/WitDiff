@@ -119,6 +119,12 @@ enum Commands {
         path: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Verify the receipt's signature material against a public key.
+        #[arg(long)]
+        verify_signature: bool,
+        /// The Ed25519 public key (32 raw bytes) used by `--verify-signature`.
+        #[arg(long)]
+        public_key: Option<PathBuf>,
     },
     /// Remove this witdiff binary, and the agent integrations it installed.
     ///
@@ -185,7 +191,12 @@ fn run() -> Result<ExitCode> {
                 install_toolchains,
             },
         ),
-        Commands::Receipt { path, json } => receipt(&start, path, json),
+        Commands::Receipt {
+            path,
+            json,
+            verify_signature,
+            public_key,
+        } => receipt(&start, path, json, verify_signature, public_key),
         Commands::Uninstall {
             keep_integrations,
             dry_run,
@@ -446,6 +457,7 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
             requested_base: base,
             command,
             keep_worktree,
+            after_evidence_hook: None,
         },
     )?;
 
@@ -460,8 +472,12 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
 
     // A broken chain must be visible here too, not only on `witdiff receipt`.
     // Otherwise a CI run reports a pass while the recorded history has been
-    // altered, which is exactly the case provenance exists to surface.
-    if !json {
+    // altered, which is exactly the case provenance exists to surface. It is
+    // checked whenever we wrote (and therefore extended) the chain; `--no-write`
+    // deliberately leaves history untouched, so there is nothing new to check.
+    let provenance_problems = if no_write {
+        Vec::new()
+    } else {
         let chain_path = witdiff_core::provenance::Chain::path_for(repo.root());
         let problems =
             witdiff_core::provenance::verify(&chain_path, receipt.verification_digest.as_deref())
@@ -469,13 +485,18 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
                     vec![format!("the provenance chain could not be read: {error:#}")]
                 });
         if !problems.is_empty() {
-            println!("  provenance       : BROKEN — {}", problems.join("; "));
-            println!(
-                "  next             : the recorded sequence was altered. Treat the history \
-                 as unverifiable; the current receipt still describes its own inputs."
-            );
+            if json {
+                eprintln!("witdiff: provenance BROKEN — {}", problems.join("; "));
+            } else {
+                println!("  provenance       : BROKEN — {}", problems.join("; "));
+                println!(
+                    "  next             : the recorded sequence was altered. Treat the history \
+                     as unverifiable; the current receipt still describes its own inputs."
+                );
+            }
         }
-    }
+        problems
+    };
 
     // A failure to extend the chain does not invalidate the evidence, but it
     // does mean continuity from here on is lost, and that is not something to
@@ -524,6 +545,17 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
             "error: signing was requested but the receipt is unsigned; exiting with configured signing_failure_exit_code = {code}"
         );
         return Ok(ExitCode::from(code));
+    }
+
+    if !provenance_problems.is_empty() && gate.passes() {
+        // A broken history is a tool/environment error, not a verdict. Refusing
+        // to report a pass is the only safe direction: the evidence in hand may
+        // be genuine, but the sequence it belongs to has been altered.
+        eprintln!(
+            "error: the provenance chain is broken; refusing to report a passing gate over an \
+             altered history (see above)"
+        );
+        return Ok(ExitCode::from(1));
     }
 
     Ok(if gate.passes() {
@@ -766,12 +798,56 @@ fn binary_existed_on_path() -> bool {
         .unwrap_or(false)
 }
 
-fn receipt(start: &Path, path: Option<PathBuf>, json: bool) -> Result<ExitCode> {
+fn receipt(
+    start: &Path,
+    path: Option<PathBuf>,
+    json: bool,
+    verify_signature: bool,
+    public_key: Option<PathBuf>,
+) -> Result<ExitCode> {
     let repo = GitRepo::discover(start)?;
     let path = path.unwrap_or_else(|| repo.root().join(".witdiff").join("receipt.json"));
     let bytes = fs::read(&path).with_context(|| format!("failed reading {}", path.display()))?;
     let receipt: Receipt = serde_json::from_slice(&bytes)
         .with_context(|| format!("invalid receipt {}", path.display()))?;
+
+    // A receipt read from disk must at least be internally consistent. Loaded
+    // mode tolerates fields an older version did not write, but a contradiction
+    // (a proof status with no proof, a signature over a different digest) is a
+    // tool-level failure, not a verdict.
+    if let Err(violations) =
+        witdiff_core::model::validate_receipt(&receipt, witdiff_core::model::ValidationMode::Loaded)
+    {
+        let detail = violations
+            .iter()
+            .map(|violation| format!("{}: {}", violation.code, violation.detail))
+            .collect::<Vec<_>>()
+            .join("; ");
+        eprintln!(
+            "error: receipt {} fails its consistency check: {detail}",
+            path.display()
+        );
+        return Ok(ExitCode::from(1));
+    }
+
+    // A signature is only meaningful if it can be checked. Doing it here, rather
+    // than merely comparing two strings, is what turns "the receipt says it was
+    // signed" into "the receipt's claims are authenticated".
+    let signature_outcome = if verify_signature {
+        let Some(key) = public_key.as_deref() else {
+            eprintln!("error: --verify-signature requires --public-key <path>");
+            return Ok(ExitCode::from(1));
+        };
+        match witdiff_core::signing::verify_receipt_signatures(&receipt, key) {
+            Ok(outcome) => Some(outcome),
+            Err(error) => {
+                eprintln!("error: could not verify the receipt's signature: {error:#}");
+                return Ok(ExitCode::from(1));
+            }
+        }
+    } else {
+        None
+    };
 
     // A stored receipt is a claim about a revision, and nothing stops the code
     // changing afterwards. Checking is the difference between a reader knowing
@@ -787,26 +863,46 @@ fn receipt(start: &Path, path: Option<PathBuf>, json: bool) -> Result<ExitCode> 
         .map(|file| file.path.clone())
         .collect();
     let current_digest = match repo.head_commit() {
-        Ok(head) => witdiff_core::digest::collect(
-            &repo,
-            &receipt.base,
-            &head,
-            &config.verification.test_command,
-            &receipt.changed_test_files,
-            &production_paths,
-        )
-        .ok()
-        .map(|digest| digest.as_str().to_owned()),
+        Ok(head) => {
+            let base = receipt.base_commit.as_deref().unwrap_or(&receipt.base);
+            // Use the command that actually ran, not the one configured now: a
+            // config edit after the run must not rewrite what the receipt is
+            // about. Legacy receipts without `effective_test_command` fall back
+            // to the current config, which is the only information they carry.
+            let command = receipt
+                .effective_test_command
+                .clone()
+                .unwrap_or_else(|| config.verification.test_command.clone());
+            witdiff_core::digest::collect(
+                &repo,
+                base,
+                &head,
+                &command,
+                &receipt.changed_test_files,
+                &production_paths,
+            )
+            .ok()
+            .map(|digest| digest.as_str().to_owned())
+        }
         Err(_) => None,
     };
 
+    let current_inputs_digest = receipt.input_manifest.as_ref().and_then(|manifest| {
+        witdiff_core::digest::recompute_manifest(&repo, manifest)
+            .ok()
+            .map(|recomputed| witdiff_core::digest::manifest_digest(&recomputed))
+    });
+
     let freshness = match (
         repo.head_commit(),
-        repo.workspace_fingerprint(&receipt.base),
+        repo.workspace_fingerprint(receipt.base_commit.as_deref().unwrap_or(&receipt.base)),
     ) {
-        (Ok(head), Ok(fingerprint)) => {
-            receipt.freshness(&head, &fingerprint, current_digest.as_deref())
-        }
+        (Ok(head), Ok(fingerprint)) => receipt.freshness_with_inputs(
+            &head,
+            &fingerprint,
+            current_digest.as_deref(),
+            current_inputs_digest.as_deref(),
+        ),
         (Err(error), _) | (_, Err(error)) => witdiff_core::model::ReceiptFreshness::Unknown {
             reason: format!("{error:#}"),
         },
@@ -852,10 +948,36 @@ fn receipt(start: &Path, path: Option<PathBuf>, json: bool) -> Result<ExitCode> 
                     ),
                 );
             }
+            if let Some(outcome) = signature_outcome {
+                object.insert(
+                    "signature_outcome".to_owned(),
+                    serde_json::Value::String(outcome.as_str().to_owned()),
+                );
+                object.insert(
+                    "signature_valid".to_owned(),
+                    serde_json::Value::Bool(outcome.is_valid()),
+                );
+                object.insert(
+                    "signature_scope".to_owned(),
+                    serde_json::Value::String(attestation_scope(outcome).to_owned()),
+                );
+            }
         }
         println!("{}", serde_json::to_string_pretty(&document)?);
     } else {
         print_receipt_summary(&receipt);
+        if let Some(outcome) = signature_outcome {
+            println!(
+                "  signature        : {} — {}",
+                outcome.as_str(),
+                attestation_scope(outcome)
+            );
+            if !outcome.is_valid() {
+                println!(
+                    "  next             : treat this receipt as untrusted; the signature does not cover its claims."
+                );
+            }
+        }
         if let Some(warning) = freshness.warning() {
             println!("  stale            : {warning}");
             println!(
@@ -880,7 +1002,29 @@ fn receipt(start: &Path, path: Option<PathBuf>, json: bool) -> Result<ExitCode> 
             );
         }
     }
+    if let Some(outcome) = signature_outcome {
+        if !outcome.is_valid() {
+            // A signature that does not cover the receipt is a gate failure:
+            // the document cannot be treated as authenticated.
+            return Ok(ExitCode::from(2));
+        }
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What a signature outcome actually authenticates.
+fn attestation_scope(outcome: witdiff_core::signing::AttestationOutcome) -> &'static str {
+    use witdiff_core::signing::AttestationOutcome;
+    match outcome {
+        AttestationOutcome::Unsigned => "no signature material",
+        AttestationOutcome::LegacyOnly { .. } => {
+            "legacy signature covers only status and digest, not reason/freshness/red-green/findings"
+        }
+        AttestationOutcome::Attested { .. } => "v2 attestation covers all material claims",
+        AttestationOutcome::Disagreement { .. } => {
+            "signature schemes disagree; the receipt is untrusted"
+        }
+    }
 }
 
 fn print_receipt_summary(receipt: &Receipt) {
