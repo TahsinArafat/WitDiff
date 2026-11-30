@@ -19,6 +19,17 @@ fn toolchain() -> Option<JsToolchain> {
     }
 }
 
+/// The same toolchain, but with `project_dir` as the project the analyzer
+/// resolves its parser from.
+fn toolchain_at(project_dir: &Path) -> Option<JsToolchain> {
+    match Command::new("node").arg("--version").output() {
+        Ok(output) if output.status.success() => {
+            JsToolchain::from_test_command(&["npm".to_owned(), "test".into()], project_dir)
+        }
+        _ => None,
+    }
+}
+
 /// A directory with a package.json, so Node resolves a project context.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().expect("temp dir");
@@ -79,7 +90,13 @@ fn a_missing_parser_is_reported_rather_than_ignored() {
     let dir = project();
     let path = dir.path().join("a.test.js");
     fs::write(&path, "test('t', () => { expect(x).toBe(1); });\n").expect("write");
-    let Some(toolchain) = toolchain() else {
+    // Rooted at the temporary project, not at the crate directory. Resolution
+    // walks up `node_modules` the way Node does, and this repository's own
+    // parsers are two levels above the crate — so a toolchain rooted here
+    // would find `acorn` and there would be no missing parser to report. That
+    // walk-up is the behavior worth having in a monorepo; this test is about
+    // the genuinely-empty case.
+    let Some(toolchain) = toolchain_at(dir.path()) else {
         return; // Node absent; nothing to assert.
     };
 

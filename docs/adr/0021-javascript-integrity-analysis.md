@@ -22,8 +22,14 @@ every other language had. This ADR resolves it.
   directory.** This was the bug that nearly shipped: running the tool from a
   temporary directory failed to find the project's `acorn` *even with the
   working directory set to the project*, verified directly. The project
-  directory is therefore passed as an argument and each candidate is required by
-  absolute path.
+  directory is therefore passed as an argument and each candidate is resolved
+  as a specifier **rooted at** that directory, with `paths`. This corrects the
+  mechanism recorded here originally, which joined the path to `node_modules`
+  instead. Both satisfy the invariant above — the tool runs from a temporary
+  directory, so resolution must be anchored to the project — but the absolute
+  path honours neither the package's `exports` map nor the parent-directory
+  walk, so any package without a `main` field was reported as not installed
+  even when it was. See ADR-0027.
 
 That last point is what makes this the same shape as every other language: the
 parser is present in any project that can run its tests. The one difference is

@@ -218,8 +218,14 @@ traversal serves all three, and `typescript` also covers `.ts`/`.tsx`.
 **The working directory is not enough.** Node resolves `require` relative to the
 script's own location, so a tool run from a temporary directory cannot see the
 project's `node_modules` even when its working directory is the project. The
-project path is passed explicitly and each parser is required by absolute path.
-This was a bug that nearly shipped.
+project path is passed explicitly and each parser is resolved as a specifier
+**rooted at** that directory (`require.resolve(name, { paths: [projectDir] })`).
+That is not the same as joining the path to `node_modules`, and the difference
+is load-bearing: an absolute path honours neither the package's `exports` map
+nor the parent-directory walk, so **any package without a `main` field was
+reported as not installed even when it was**. `typescript@7` has no `main` and
+reproduced this exactly, against a project that had it installed. This was a
+bug that nearly shipped twice.
 
 When no parser is present, the file is **reported as not analyzed**, naming the
 packages WitDiff looked for:
@@ -231,6 +237,30 @@ warning a.test.js [test_source_unparsable] no JavaScript parser available;
 
 It never falls back to a weaker analysis, because that is the failure the
 line-based fallback already demonstrates.
+
+**A parser that is installed but unusable is reported as itself.** Resolving a
+parser is not the same as being able to use it, and the two failures need
+different messages. Each candidate therefore declares the capability WitDiff
+needs from it — `createSourceFile` for `typescript`, `parse` for the others —
+and one that resolves without it is skipped with its reason rather than called
+or lumped in with "not installed". `typescript@7` is the case that forces this:
+its root export is `lib/version.cjs` carrying `{version, versionMajorMinor}`,
+because 7 moved the compiler API to `typescript/unstable/*`. A project on 7 is
+told so:
+
+```text
+warning a.test.ts [test_source_unparsable] typescript is installed but its root
+        export no longer provides createSourceFile (typescript 7 moved the
+        compiler API to typescript/unstable/*); install acorn or @babel/parser instead
+```
+
+Telling such a project to "install one of @babel/parser, acorn or typescript"
+when it already has typescript installed is the failure this replaces. The
+resolution fix alone would not have been enough — it converts a clean "no
+parser" into `TypeError: ts.createSourceFile is not a function` — and neither
+would the capability check alone, which would never see the package that fails
+to resolve. Both are covered end to end against a real `typescript@7` in
+`crates/witdiff-core/tests/typescript_seven_parser.rs`.
 
 `expect(x).toBe(y)` normalizes to the subject-first form the shared engine
 compares; `toBeTruthy`, `toContain` and the other predicate matchers constrain

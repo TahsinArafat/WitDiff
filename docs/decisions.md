@@ -37,3 +37,6 @@ This file is a lightweight index. Add formal ADRs under `docs/adr/` when decisio
   branches on a token instead of parsing prose
 - ADR-0026: integrity-rule policy waives a finding's effect on the gate, never
   the observation itself
+- ADR-0027: parser resolution uses Node's own algorithm, and a parser must
+  declare what WitDiff needs from it
+- ADR-0028: a test that was never run cannot have been silenced

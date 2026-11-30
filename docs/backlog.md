@@ -148,6 +148,37 @@ a policy may only make a rule *less* blocking — there is no weight that
 escalates a `Warning`, because that would assign a severity the analysis never
 produced.
 
+### PG-204: distinguish a silenced test from a born-ignored one
+
+Status: proposed (ADR-0028).
+
+`ignored_test` fires when a test is `#[ignore]` at head and was not at base. The
+implementation collapses "was not at base" into "was not ignored at base", so a
+test *written* `#[ignore]`d reports as High with a message that reads as an
+accusation of silencing. Nothing was silenced, because nothing previously ran.
+
+This makes every new end-to-end test in this repository unblockable: its
+convention is that Node-spawning tests are `#[ignore]`d and run by a separate
+CI job. Measured while dogfooding ADR-0027 — four findings, all false, all
+blocking a run whose red/green proof was already sound.
+
+**Goal:** report `ignored_test` only when a test that ran at base no longer
+runs.
+
+**Invariant:** an agent silencing an existing test is still blocked at High.
+`newly_added_ignore_is_still_reported` must keep passing unchanged.
+
+**Acceptance:**
+- a test present at base, not ignored, `#[ignore]` at head -> `ignored_test`, High;
+- a test absent at base, `#[ignore]` at head -> no `ignored_test`;
+- `pre_existing_ignored_test_is_not_reported_as_new` still passes;
+- dogfood on this repository's own change stops reporting the four born-ignored
+  tests, and the receipt still proves red/green from the non-ignored unit tests.
+
+**Not decided here:** whether a change whose only tests are born-ignored should
+report something distinct and lower-severity. Deliberately deferred to a real
+case; recorded in ADR-0028 Consequences so it is not mistaken for an oversight.
+
 ## P3 — changed-code mutation
 
 ### PG-301: mutation IR

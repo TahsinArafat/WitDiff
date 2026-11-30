@@ -18,9 +18,32 @@ pub const SUMMARY_FORMAT: u32 = 1;
 pub const SUMMARY_SCRIPT: &str = concat!(
     "// Summary tool for JavaScript and TypeScript test files (ADR-0021).\n",
     "const fs = require(\"fs\");\n",
-    "const path = require(\"path\");\n",
     "\n",
-    "const PARSERS = [\"@babel/parser\", \"acorn\", \"typescript\"];\n",
+    "// Each candidate declares the capability WitDiff needs from it, so a package\n",
+    "// that resolves but cannot parse is skipped with a stated reason instead of\n",
+    "// crashing the tool. `typescript@7` is why this is a capability and not a\n",
+    "// name check: its root export is `lib/version.cjs` and the compiler API moved\n",
+    "// to `typescript/unstable/*`, so `createSourceFile` is simply absent.\n",
+    "const PARSERS = [\n",
+    "  {\n",
+    "    name: \"@babel/parser\",\n",
+    "    capability: (m) => typeof m.parse === \"function\",\n",
+    "    unmet: \"it exports no parse function\",\n",
+    "  },\n",
+    "  {\n",
+    "    name: \"acorn\",\n",
+    "    capability: (m) => typeof m.parse === \"function\",\n",
+    "    unmet: \"it exports no parse function\",\n",
+    "  },\n",
+    "  {\n",
+    "    name: \"typescript\",\n",
+    "    capability: (m) => typeof m.createSourceFile === \"function\",\n",
+    "    unmet:\n",
+    "      \"its root export no longer provides createSourceFile (typescript 7 \" +\n",
+    "      \"moved the compiler API to typescript/unstable/*); install acorn or \" +\n",
+    "      \"@babel/parser instead\",\n",
+    "  },\n",
+    "];\n",
     "\n",
     "// Resolve every parser the project actually has, in order.\n",
     "//\n",
@@ -30,16 +53,32 @@ pub const SUMMARY_SCRIPT: &str = concat!(
     "// the file would be reported as unparsable. Measured against a real acorn\n",
     "// before this was fixed: every `.ts` file came back \"Unexpected token\".\n",
     "function loadParsers(projectDir) {\n",
-    "  const found = [];\n",
-    "  for (const name of PARSERS) {\n",
+    "  const parsers = [];\n",
+    "  const unusable = [];\n",
+    "  for (const candidate of PARSERS) {\n",
+    "    let module;\n",
     "    try {\n",
-    "      const resolved = require.resolve(path.join(projectDir, \"node_modules\", name));\n",
-    "      found.push({ name, module: require(resolved) });\n",
+    "      // Resolve as a specifier *rooted at* the project, not as a path into it.\n",
+    "      // `paths` makes Node run the same lookup it would for a bare import: it\n",
+    "      // honours the package's `exports` map and walks up `node_modules`.\n",
+    "      // An absolute path does neither, so any package without a `main` field\n",
+    "      // was reported as not installed even though it was. `typescript@7` has\n",
+    "      // no `main` and reproduced that exactly, against a project that had it\n",
+    "      // installed.\n",
+    "      module = require(\n",
+    "        require.resolve(candidate.name, { paths: [projectDir] })\n",
+    "      );\n",
     "    } catch (error) {\n",
     "      // Not installed in this project; try the next.\n",
+    "      continue;\n",
     "    }\n",
+    "    if (!candidate.capability(module)) {\n",
+    "      unusable.push(candidate.name + \" is installed but \" + candidate.unmet);\n",
+    "      continue;\n",
+    "    }\n",
+    "    parsers.push({ name: candidate.name, module });\n",
     "  }\n",
-    "  return found;\n",
+    "  return { parsers, unusable };\n",
     "}\n",
     "\n",
     "function parseWith(source, parser, file) {\n",
@@ -554,12 +593,18 @@ pub const SUMMARY_SCRIPT: &str = concat!(
     "}\n",
     "\n",
     "function summarize(source, file) {\n",
-    "  const parsers = loadParsers(PROJECT_DIR);\n",
+    "  const loaded = loadParsers(PROJECT_DIR);\n",
+    "  const parsers = loaded.parsers;\n",
     "  if (parsers.length === 0) {\n",
     "    return {\n",
     "      format: 1,\n",
-    "      error:\n",
-    "        \"no JavaScript parser available; install one of @babel/parser, acorn or typescript as a project dependency\",\n",
+    "      // A parser that is present but unusable is reported as itself. Telling a\n",
+    "      // project on typescript 7 to \"install one of @babel/parser, acorn or\n",
+    "      // typescript\", when it already has typescript, is the failure this\n",
+    "      // replaces.\n",
+    "      error: loaded.unusable.length\n",
+    "        ? loaded.unusable.join(\"; \")\n",
+    "        : \"no JavaScript parser available; install one of @babel/parser, acorn or typescript as a project dependency\",\n",
     "    };\n",
     "  }\n",
     "\n",
@@ -817,11 +862,32 @@ mod tests {
     /// working directory, so a tool in a temp directory cannot see the
     /// project's node_modules however it is invoked. Verified directly. The
     /// project directory is therefore passed explicitly and each candidate is
-    /// required by absolute path.
+    /// resolved with `paths`, which anchors the lookup at that directory.
+    ///
+    /// This used to join the path to `node_modules` instead. That honors
+    /// neither the package's `exports` map nor the parent-directory walk, so
+    /// `typescript@7` — which has no `main` field — was reported as not
+    /// installed by a project that had it installed. The invariant is the same
+    /// either way; only the mechanism that satisfies it was wrong.
     #[test]
-    fn the_tool_resolves_the_parser_by_absolute_path() {
-        assert!(SUMMARY_SCRIPT.contains("node_modules"));
+    fn the_tool_resolves_the_parser_from_the_project() {
         assert!(SUMMARY_SCRIPT.contains("require.resolve"));
-        assert!(SUMMARY_SCRIPT.contains("projectDir"));
+        assert!(SUMMARY_SCRIPT.contains("paths: [projectDir]"));
+        assert!(
+            !SUMMARY_SCRIPT.contains("path.join(projectDir"),
+            "an absolute path into node_modules ignores `exports` and reports \
+             any package without a `main` field as not installed"
+        );
+    }
+
+    /// A package that resolves but cannot parse must be skipped with a reason,
+    /// not surfaced as a parse failure or as "no parser available". Verified
+    /// end to end against a real `typescript@7` in
+    /// `tests/typescript_seven_parser.rs`.
+    #[test]
+    fn a_parser_without_the_needed_capability_is_rejected_by_name() {
+        assert!(SUMMARY_SCRIPT.contains("capability"));
+        assert!(SUMMARY_SCRIPT.contains("createSourceFile"));
+        assert!(SUMMARY_SCRIPT.contains("unusable"));
     }
 }
