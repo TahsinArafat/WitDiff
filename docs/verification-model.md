@@ -466,6 +466,23 @@ It is opt-in: a project that cannot be containerized must still be verifiable,
 and nothing about the receipt changes apart from what `head_run.command`
 records.
 
+## Zero tests executed
+
+A command that exits 0 is not proof that anything ran. A filter can select
+nothing, a suite can be empty, or a wrapper can exit 0 without invoking the
+runner. WitDiff reads each framework's own summary (libtest's `test result:`,
+pytest's `no tests ran`, Go's `[no tests to run]`, Jest/Vitest's `No tests
+found`, RSpec's `0 examples`, PHPUnit's `No tests executed!`, JUnit's `0 tests
+found`) and refuses to treat a green zero-test run as evidence:
+
+- a zero-test HEAD run yields `not_verified` / `no_tests_executed`;
+- a zero-test base control yields `not_verified` / `base_control_no_tests`,
+  because a control that ran nothing cannot show the suite executes.
+
+Detection is conservative: it fires only on a framework's own zero marker, never
+on a guess. A framework whose summary WitDiff does not recognize is left as it
+was, not silently converted into a zero-test claim.
+
 ## Bounded execution
 
 Each individual test command run is subject to `verification.timeout_secs`. On
@@ -483,6 +500,12 @@ accepted as evidence:
 
 `Timeout` is deliberately distinct from `test_failure`. A killed run is not a
 red observation, and treating it as one would manufacture proof from a hang.
+
+Output is bounded while it is read, not after: the pipe is drained continuously
+so the child cannot block, but only the final `max_output_bytes` are retained,
+so a runaway process cannot exhaust memory. The child runs in its own process
+group, so a timeout kills its descendants too; a grandchild that inherited the
+output pipes cannot keep the drain threads alive past the deadline.
 
 ## Flaky suites
 

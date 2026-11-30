@@ -1529,17 +1529,42 @@ fn inline_test_referencing_head_only_code_is_base_incompatible() {
 #[test]
 #[ignore = "end-to-end: spawns real cargo builds; run with -- --ignored"]
 fn inline_test_module_new_in_head_is_refused() {
-    let base = "pub fn is_even(value: i32) -> bool {\n    value % 2 != 0\n}\n";
+    // The base must contain at least one real test: a base with zero tests
+    // cannot establish that the suite runs (base_control_no_tests), so the
+    // control would stop before the transplant is attempted.
+    let base = r#"pub fn is_even(value: i32) -> bool {
+    value % 2 != 0
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base_test() { assert!(true); }
+}
+"#;
     let fixture = Fixture::new(&[("src/lib.rs", base)]);
     fixture.warm_lockfile();
     fixture.commit_base("base");
 
     // Head must pass, or the run stops at `head_failed` before any transplant
     // is attempted. The test therefore asserts the behavior the *fixed*
-    // implementation actually has.
+    // implementation actually has, and adds a module with no base counterpart.
     fixture.write(
         "src/lib.rs",
-        &inline_lib("value % 2 == 0", "assert!(is_even(2));"),
+        r#"pub fn is_even(value: i32) -> bool {
+    value % 2 == 0
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base_test() { assert!(true); }
+}
+#[cfg(test)]
+mod new_tests {
+    use super::*;
+    #[test]
+    fn t() { assert!(is_even(2)); }
+}
+"#,
     );
 
     let receipt = fixture.verify(&fixture_config());

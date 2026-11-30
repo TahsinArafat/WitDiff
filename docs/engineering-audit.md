@@ -119,3 +119,12 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - [x] Git/filesystem boundaries: deleted tests reported/blocking, writes
       contained to the worktree
 - [ ] experiment isolation for the head run (still the developer's workspace)
+
+## 7. Milestone C progress
+
+- [x] zero-test detection (HEAD and base control)
+- [x] bounded output collection
+- [x] process-group cleanup on timeout
+- [ ] structured test-execution reports
+- [ ] failure attribution to transplanted tests
+- [ ] symmetric flake mode

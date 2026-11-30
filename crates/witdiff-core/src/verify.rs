@@ -289,6 +289,10 @@ pub fn verify_repository(
     let mut base_control_run = None;
     let mut base_run = None;
     let mut red_green_proven = false;
+    // A green run that executed zero tests is not evidence. Detect it from the
+    // framework's own summary rather than guessing from the exit code.
+    let head_ran_zero =
+        head_run.success && framework.zero_tests_executed(&head_run.stdout, &head_run.stderr);
     // The machine-readable "why", parallel to `notes`. Set at each branch that
     // decides a status, so a caller never has to parse the prose.
     let mut reason = crate::model::Reason::Unrecorded;
@@ -303,6 +307,13 @@ pub fn verify_repository(
     } else if !head_run.success {
         reason = crate::model::Reason::HeadTestsFailed;
         VerificationStatus::HeadFailed
+    } else if head_ran_zero {
+        reason = crate::model::Reason::NoTestsExecuted;
+        notes.push(
+            "the workspace test command exited successfully but ran zero tests, so the green run is not evidence that the change is correct"
+                .to_owned(),
+        );
+        VerificationStatus::NotVerified
     } else if inspect.changed_test_files.is_empty()
         && inspect.inline_test_hints.is_empty()
         && !inspect
@@ -415,90 +426,101 @@ pub fn verify_repository(
         let control_result = control_outcome.map(|outcome| outcome.result);
         let experiment_result = match control_result {
             Ok(control) if control.success => {
+                let control_ran_zero =
+                    framework.zero_tests_executed(&control.stdout, &control.stderr);
                 base_control_run = Some(control);
-                (|| -> Result<Option<BaseExperiment>> {
-                    let mut tracked_tests: Vec<String> = Vec::new();
-                    // A deleted dedicated test cannot be transplanted, so it is
-                    // an incomplete transplant and prevents a complete proof.
-                    let mut blocked_tests: Vec<String> = inspect
-                        .changed_files
-                        .iter()
-                        .filter(|file| file.is_test && matches!(file.kind, ChangeKind::Deleted))
-                        .map(|file| file.path.clone())
-                        .collect();
-                    for file in inspect.changed_files.iter().filter(|f| {
-                        f.is_test && f.tracked && !matches!(f.kind, ChangeKind::Deleted)
-                    }) {
-                        // A rename whose source path was production code cannot be
-                        // transplanted as a test-only change: including the old
-                        // path would pull the production file's diff onto base
-                        // and make the experiment prove nothing about the test.
-                        let from_production =
-                            file.previous_path.is_some() && !file.previous_is_test;
-                        if from_production || file.path_is_lossy {
-                            blocked_tests.push(file.path.clone());
-                            continue;
+                if control_ran_zero {
+                    reason = crate::model::Reason::BaseControlNoTests;
+                    notes.push(
+                        "the pristine base control ran zero tests, so it cannot establish that the suite runs"
+                            .to_owned(),
+                    );
+                    Ok(None)
+                } else {
+                    (|| -> Result<Option<BaseExperiment>> {
+                        let mut tracked_tests: Vec<String> = Vec::new();
+                        // A deleted dedicated test cannot be transplanted, so it is
+                        // an incomplete transplant and prevents a complete proof.
+                        let mut blocked_tests: Vec<String> = inspect
+                            .changed_files
+                            .iter()
+                            .filter(|file| file.is_test && matches!(file.kind, ChangeKind::Deleted))
+                            .map(|file| file.path.clone())
+                            .collect();
+                        for file in inspect.changed_files.iter().filter(|f| {
+                            f.is_test && f.tracked && !matches!(f.kind, ChangeKind::Deleted)
+                        }) {
+                            // A rename whose source path was production code cannot be
+                            // transplanted as a test-only change: including the old
+                            // path would pull the production file's diff onto base
+                            // and make the experiment prove nothing about the test.
+                            let from_production =
+                                file.previous_path.is_some() && !file.previous_is_test;
+                            if from_production || file.path_is_lossy {
+                                blocked_tests.push(file.path.clone());
+                                continue;
+                            }
+                            if let Some(previous) = &file.previous_path {
+                                tracked_tests.push(previous.clone());
+                            }
+                            tracked_tests.push(file.path.clone());
                         }
-                        if let Some(previous) = &file.previous_path {
-                            tracked_tests.push(previous.clone());
-                        }
-                        tracked_tests.push(file.path.clone());
-                    }
-                    tracked_tests.sort();
-                    tracked_tests.dedup();
-                    let untracked_tests: Vec<String> = inspect
-                        .changed_files
-                        .iter()
-                        .filter(|f| f.is_test && !f.tracked && !f.path_is_lossy)
-                        .map(|f| f.path.clone())
-                        .collect();
+                        tracked_tests.sort();
+                        tracked_tests.dedup();
+                        let untracked_tests: Vec<String> = inspect
+                            .changed_files
+                            .iter()
+                            .filter(|f| f.is_test && !f.tracked && !f.path_is_lossy)
+                            .map(|f| f.path.clone())
+                            .collect();
 
-                    let patch = repo.diff_for_paths(&base, &tracked_tests, 3)?;
-                    repo.apply_patch(&experiment_dir, &patch)?;
-                    let untransplanted =
-                        repo.copy_untracked_files(&experiment_dir, &untracked_tests)?;
-                    blocked_tests.extend(untransplanted);
+                        let patch = repo.diff_for_paths(&base, &tracked_tests, 3)?;
+                        repo.apply_patch(&experiment_dir, &patch)?;
+                        let untransplanted =
+                            repo.copy_untracked_files(&experiment_dir, &untracked_tests)?;
+                        blocked_tests.extend(untransplanted);
 
-                    // Inline `#[cfg(test)]` modules live in production files, so
-                    // they were not part of the patch above. Splice them in
-                    // separately; a file that cannot be spliced safely is
-                    // recorded rather than approximated (ADR-0010).
-                    let mut spliced = Vec::new();
-                    let mut refused = Vec::new();
-                    splice_inline_tests_into(
-                        repo,
-                        &experiment_dir,
-                        &base,
-                        &inspect.changed_files,
-                        &inspect.inline_test_hints,
-                        &mut blocked_tests,
-                        &mut spliced,
-                        &mut refused,
-                    )?;
+                        // Inline `#[cfg(test)]` modules live in production files, so
+                        // they were not part of the patch above. Splice them in
+                        // separately; a file that cannot be spliced safely is
+                        // recorded rather than approximated (ADR-0010).
+                        let mut spliced = Vec::new();
+                        let mut refused = Vec::new();
+                        splice_inline_tests_into(
+                            repo,
+                            &experiment_dir,
+                            &base,
+                            &inspect.changed_files,
+                            &inspect.inline_test_hints,
+                            &mut blocked_tests,
+                            &mut spliced,
+                            &mut refused,
+                        )?;
 
-                    let experiment = crate::run::run_repeating(
-                        &command,
-                        &experiment_dir,
-                        config.verification.max_output_bytes,
-                        timeout,
-                        framework,
-                        sandbox.as_ref(),
-                        repeats,
-                    )?;
-                    if !experiment.stability.is_evidence() {
-                        unstable.push(format!(
-                            "the base experiment is flaky: {} of {} runs passed, so \
+                        let experiment = crate::run::run_repeating(
+                            &command,
+                            &experiment_dir,
+                            config.verification.max_output_bytes,
+                            timeout,
+                            framework,
+                            sandbox.as_ref(),
+                            repeats,
+                        )?;
+                        if !experiment.stability.is_evidence() {
+                            unstable.push(format!(
+                                "the base experiment is flaky: {} of {} runs passed, so \
                              the failure is not evidence of a behavioural regression",
-                            experiment.observed_successes, experiment.repeats
-                        ));
-                    }
-                    Ok(Some(BaseExperiment {
-                        result: experiment.result,
-                        blocked_tests,
-                        spliced,
-                        refused,
-                    }))
-                })()
+                                experiment.observed_successes, experiment.repeats
+                            ));
+                        }
+                        Ok(Some(BaseExperiment {
+                            result: experiment.result,
+                            blocked_tests,
+                            spliced,
+                            refused,
+                        }))
+                    })()
+                }
             }
             Ok(control) => {
                 if control.timed_out {

@@ -248,12 +248,22 @@ fn run_inner(
     container: &str,
 ) -> Result<RunResult> {
     let started = Instant::now();
-    let mut child = Command::new(&spec.program)
+    let mut command = Command::new(&spec.program);
+    command
         .args(&spec.args)
         .current_dir(cwd)
         .env("WITDIFF", "1")
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Put the child in its own process group so a timeout can kill the whole
+    // tree. A descendant that inherits the output pipes would otherwise keep
+    // them open and block the drain threads after the direct child is killed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("failed to execute test command: {}", spec.program))?;
 
@@ -266,8 +276,8 @@ fn run_inner(
         .stderr
         .take()
         .context("failed to capture test command stderr")?;
-    let stdout_reader = std::thread::spawn(move || read_all(stdout_pipe));
-    let stderr_reader = std::thread::spawn(move || read_all(stderr_pipe));
+    let stdout_reader = std::thread::spawn(move || read_bounded(stdout_pipe, max_output_bytes));
+    let stderr_reader = std::thread::spawn(move || read_bounded(stderr_pipe, max_output_bytes));
 
     // A dedicated waiter reports exit without the deadline racing the reaping.
     let (exit_tx, exit_rx) = mpsc::channel();
@@ -339,8 +349,8 @@ fn finish(
     spec: &CommandSpec,
     cwd: &Path,
     started: Instant,
-    stdout_reader: std::thread::JoinHandle<Vec<u8>>,
-    stderr_reader: std::thread::JoinHandle<Vec<u8>>,
+    stdout_reader: std::thread::JoinHandle<(Vec<u8>, bool)>,
+    stderr_reader: std::thread::JoinHandle<(Vec<u8>, bool)>,
     max_output_bytes: usize,
     timed_out: bool,
     exit_code: Option<i32>,
@@ -348,10 +358,10 @@ fn finish(
     framework: TestFramework,
 ) -> Result<RunResult> {
     // The readers finish once the child's pipes close, which happens on exit.
-    let stdout_raw = stdout_reader.join().unwrap_or_default();
-    let stderr_raw = stderr_reader.join().unwrap_or_default();
-    let stdout = bounded_tail(&String::from_utf8_lossy(&stdout_raw), max_output_bytes);
-    let stderr = bounded_tail(&String::from_utf8_lossy(&stderr_raw), max_output_bytes);
+    let (stdout_raw, stdout_truncated) = stdout_reader.join().unwrap_or_default();
+    let (stderr_raw, stderr_truncated) = stderr_reader.join().unwrap_or_default();
+    let stdout = with_truncation_marker(&stdout_raw, stdout_truncated, max_output_bytes);
+    let stderr = with_truncation_marker(&stderr_raw, stderr_truncated, max_output_bytes);
 
     // A timeout is never a success, whatever partial output looked like.
     let success = success && !timed_out;
@@ -380,12 +390,35 @@ fn finish(
     })
 }
 
-fn read_all(mut pipe: impl Read) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    // A read error on the pipe means the child died mid-write; the partial
-    // output is still the best evidence available, so keep it.
-    let _ = pipe.read_to_end(&mut buffer);
-    buffer
+/// Drain a pipe without accumulating unbounded output.
+///
+/// The child's pipes must be read continuously or it blocks in `write`, so this
+/// never stops reading. It keeps only the final `max_bytes` (the same tail the
+/// receipt records) and discards the rest as it goes, so a runaway process
+/// cannot exhaust memory.
+fn read_bounded(mut pipe: impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut tail: Vec<u8> = Vec::with_capacity(max_bytes.min(1 << 20));
+    let mut buffer = [0u8; 16_384];
+    let mut truncated = false;
+    loop {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if max_bytes == 0 {
+                    truncated = truncated || count > 0;
+                    continue;
+                }
+                tail.extend_from_slice(&buffer[..count]);
+                if tail.len() > max_bytes {
+                    let excess = tail.len() - max_bytes;
+                    tail.drain(..excess);
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (tail, truncated)
 }
 
 /// Best-effort termination of a child that overran its deadline.
@@ -394,9 +427,11 @@ fn terminate(pid: u32) {
     {
         // SAFETY: `kill` is async-signal-safe and takes no pointers. `pid` is a
         // live child of this process, so the only failure mode is the child
-        // having exited between the timeout and this call, which is benign.
+        // having exited between the timeout and this call, which is benign. The
+        // negative pid targets the child's process group, so descendants that
+        // inherited the output pipes are killed with it.
         unsafe {
-            libc_kill(pid as i32, SIGKILL);
+            libc_kill(-(pid as i32), SIGKILL);
         }
     }
     #[cfg(not(unix))]
@@ -420,24 +455,43 @@ pub fn classify_failure(stdout: &str, stderr: &str) -> FailureKind {
     TestFramework::Cargo.classify(stdout, stderr, None)
 }
 
-fn bounded_tail(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
+fn with_truncation_marker(raw: &[u8], truncated: bool, max_bytes: usize) -> String {
+    let text = String::from_utf8_lossy(raw);
+    if truncated {
+        format!("[output truncated; showing final {max_bytes} bytes]\n{text}")
+    } else {
+        text.into_owned()
     }
-    let start = text.len().saturating_sub(max_bytes);
-    let mut boundary = start;
-    while boundary < text.len() && !text.is_char_boundary(boundary) {
-        boundary += 1;
-    }
-    format!(
-        "[output truncated; showing final {max_bytes} bytes]\n{}",
-        &text[boundary..]
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A descendant that inherits the output pipes must not keep the drain
+    /// threads alive after the direct child is killed. The child is placed in
+    /// its own process group so the timeout kills the whole tree.
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_holding_the_pipes_is_killed_with_the_group() {
+        let cwd = std::env::temp_dir();
+        let started = Instant::now();
+        let result = run(
+            &spec("sh", &["-c", "sleep 30 & wait"]),
+            &cwd,
+            4096,
+            Some(Duration::from_millis(500)),
+            TestFramework::Cargo,
+            None,
+        )
+        .expect("a timeout is reported, not raised as a tool error");
+        assert!(result.timed_out);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the whole process group must be killed, took {:?}",
+            started.elapsed()
+        );
+    }
 
     #[test]
     fn recognizes_cargo_test_failure() {

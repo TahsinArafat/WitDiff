@@ -110,6 +110,77 @@ impl TestFramework {
         }
     }
 
+    /// Whether a successful run actually executed zero tests.
+    ///
+    /// A green command that ran no tests is not behavioral evidence: a filter
+    /// can select nothing, a suite can be empty, or a wrapper can exit 0
+    /// without running anything. This is deliberately conservative — it
+    /// returns `true` only on a framework's own zero marker, never on a guess.
+    pub fn zero_tests_executed(self, stdout: &str, stderr: &str) -> bool {
+        let combined = format!("{stdout}\n{stderr}");
+        let lower = combined.to_lowercase();
+        match self {
+            TestFramework::Cargo => {
+                // A `cargo test --all-targets` run prints one `test result:`
+                // line per target, including a doc-test line that is always
+                // `0 passed`. Zero is true only when *every* result line is
+                // zero, so a real integration test that ran is not masked by
+                // the doc-test summary.
+                let mut saw_result = false;
+                let mut all_zero = true;
+                for line in combined.lines() {
+                    let line = line.to_lowercase();
+                    let Some(rest) = line.strip_prefix("test result:") else {
+                        continue;
+                    };
+                    let mut total = 0usize;
+                    let mut saw_count = false;
+                    for part in rest.split(';') {
+                        let part = part.trim();
+                        let counts = part.contains("passed")
+                            || part.contains("failed")
+                            || part.contains("ignored");
+                        if !counts {
+                            continue;
+                        }
+                        // The count is the token before the keyword, e.g.
+                        // `ok. 1 passed` or `0 failed`; the first token may be
+                        // `ok.`/`FAILED.` rather than a number.
+                        let tokens: Vec<&str> = part.split_whitespace().collect();
+                        if tokens.len() < 2 {
+                            continue;
+                        }
+                        if let Ok(count) = tokens[tokens.len() - 2].parse::<usize>() {
+                            total += count;
+                            saw_count = true;
+                        }
+                    }
+                    if saw_count {
+                        saw_result = true;
+                        if total > 0 {
+                            all_zero = false;
+                        }
+                    }
+                }
+                saw_result && all_zero
+            }
+            TestFramework::Pytest => {
+                lower.contains("no tests ran") || lower.contains("collected 0 items")
+            }
+            TestFramework::Go => {
+                lower.contains("no test files") || lower.contains("no tests to run")
+            }
+            TestFramework::JavaScript => {
+                lower.contains("no tests found") || lower.contains("no test files found")
+            }
+            TestFramework::Ruby => lower.contains("0 examples") || lower.contains("0 runs"),
+            TestFramework::Php => lower.contains("no tests executed"),
+            TestFramework::Java => {
+                lower.contains("0 tests found") || lower.contains("no tests found")
+            }
+        }
+    }
+
     /// Classify a finished run from its captured output.
     ///
     /// A successful run is classified by the caller; this only distinguishes
@@ -515,6 +586,29 @@ fn has_jest_failed_count(lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_tests_are_detected_from_each_frameworks_summary() {
+        assert!(TestFramework::Cargo.zero_tests_executed(
+            "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n",
+            ""
+        ));
+        assert!(!TestFramework::Cargo
+            .zero_tests_executed("test result: ok. 1 passed; 0 failed; 0 ignored\n", ""));
+        // A real integration test plus the always-zero doc-test line is not a
+        // zero-test run.
+        assert!(!TestFramework::Cargo.zero_tests_executed(
+            "running 1 test\ntest result: ok. 1 passed; 0 failed\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored\n",
+            ""
+        ));
+        assert!(TestFramework::Pytest.zero_tests_executed("no tests ran in 0.01s", ""));
+        assert!(TestFramework::Go.zero_tests_executed("ok\tpkg\t0.1s\t[no tests to run]", ""));
+        assert!(TestFramework::JavaScript
+            .zero_tests_executed("No tests found, exiting with code 1", ""));
+        assert!(TestFramework::Ruby.zero_tests_executed("0 examples, 0 failures", ""));
+        assert!(TestFramework::Php.zero_tests_executed("No tests executed!", ""));
+        assert!(TestFramework::Java.zero_tests_executed("0 tests found", ""));
+    }
 
     // Every string below is captured from a real run of the named framework,
     // not invented. The ones that are paraphrased are marked as such.

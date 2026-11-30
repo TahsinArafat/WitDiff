@@ -296,6 +296,16 @@ release/research readiness (F).
 - [ ] experiment isolation for the head run (the head run still uses the
       developer's workspace by design)
 
+## Stronger behavioral evidence (Milestone C) — in progress
+
+- [x] zero-test detection for a green HEAD run and a vacuous base control
+      (`no_tests_executed`, `base_control_no_tests`)
+- [x] bounded output collection (drain continuously, retain only the tail)
+- [x] process-group kill so a timeout terminates descendants
+- [ ] structured test-execution reports (JUnit/pytest/Jest/Go/libtest/RSpec/PHPUnit)
+- [ ] failure attribution to the transplanted tests
+- [ ] symmetric flake mode (repeat passing runs too)
+
 ## Explicitly postponed
 
 - cloud control plane;

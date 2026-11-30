@@ -225,6 +225,12 @@ pub enum Reason {
     TestCommandUnavailable,
     /// No dedicated test file changed, so nothing was attempted.
     NoDedicatedTestsChanged,
+    /// The command exited successfully but executed zero tests, so the green
+    /// run is not behavioral evidence.
+    NoTestsExecuted,
+    /// The pristine base control exited successfully but executed zero tests,
+    /// so it cannot establish that the suite runs at all.
+    BaseControlNoTests,
     /// A receipt written before this field existed.
     #[default]
     Unrecorded,
@@ -249,6 +255,8 @@ impl Reason {
             Self::HeadTestsFailed => "head_tests_failed",
             Self::TestCommandUnavailable => "test_command_unavailable",
             Self::NoDedicatedTestsChanged => "no_dedicated_tests_changed",
+            Self::NoTestsExecuted => "no_tests_executed",
+            Self::BaseControlNoTests => "base_control_no_tests",
             Self::Unrecorded => "unrecorded",
         }
     }
@@ -261,7 +269,13 @@ impl Reason {
     /// awkward one — it usually means the configuration, not the code, so it is
     /// reported as fixable but names the configuration as the likely cause.
     pub fn is_actionable_by_author(self) -> bool {
-        matches!(self, Self::BaseAlsoPasses | Self::NoDedicatedTestsChanged)
+        matches!(
+            self,
+            Self::BaseAlsoPasses
+                | Self::NoDedicatedTestsChanged
+                | Self::NoTestsExecuted
+                | Self::BaseControlNoTests
+        )
     }
 
     /// What the reader should do about *this* cause, or `None` when the status's
@@ -292,6 +306,12 @@ impl Reason {
             }
             Self::HeadTestsFailed => {
                 "The test command fails on the current workspace. Fix that first: WitDiff cannot attribute a base failure to a test that is already failing here."
+            }
+            Self::NoTestsExecuted => {
+                "The test command exited successfully but ran zero tests, so the green run proves nothing. Check the configured command and any test filter; a suite that selects no tests is not evidence."
+            }
+            Self::BaseControlNoTests => {
+                "The pristine base control ran zero tests, so it cannot show that the suite executes. Fix the command or filter, then re-run."
             }
             // The remaining reasons are verified outcomes or internal detail:
             // the status already says what to do, or there is nothing to do.

@@ -48,6 +48,8 @@ share `not_verified` and only one of them applies here.
 | `head_tests_failed` | The command already fails on this workspace | Fix that first |
 | `test_command_unavailable` | The command could not be started | Install the toolchain, or configure `base_dependency_dirs` |
 | `no_dedicated_tests_changed` | No test file changed, so nothing was attempted | Not a failure; gate with `--fail-on-no-changed-tests` |
+| `no_tests_executed` | The command exited 0 but ran zero tests | Fix the command or filter; a green run with no tests is not evidence |
+| `base_control_no_tests` | The pristine base control ran zero tests | Fix the command or filter, then re-run |
 | `unrecorded` | A receipt written before this field existed | Nothing; the field claims nothing |
 
 An agent should branch on this token rather than matching the prose in `notes`:

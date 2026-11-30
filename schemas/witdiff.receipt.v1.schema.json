@@ -201,6 +201,8 @@
         "head_tests_failed",
         "test_command_unavailable",
         "no_dedicated_tests_changed",
+        "no_tests_executed",
+        "base_control_no_tests",
         "unrecorded"
       ]
     }
