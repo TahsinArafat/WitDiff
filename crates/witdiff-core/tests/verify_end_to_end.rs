@@ -547,6 +547,11 @@ fn high_severity_integrity_finding_blocks_verified() {
 fn even_numbers_are_reported_even() {
     assert!(!witdiff_fixture::is_even(2));
 }
+
+#[test]
+fn strengthened() {
+    assert!(!witdiff_fixture::is_even(2));
+}
 ";
     let fixture = Fixture::new(&[
         ("src/lib.rs", buggy_lib()),
@@ -561,15 +566,14 @@ fn even_numbers_are_reported_even() {
         "tests/regression.rs",
         "\
 #[test]
+#[ignore]
 fn even_numbers_are_reported_even() {
-    assert!(witdiff_fixture::is_even(2));
-    assert!(!witdiff_fixture::is_even(3));
+    assert!(!witdiff_fixture::is_even(2));
 }
 
 #[test]
-#[ignore]
-fn even_numbers_are_reported_even_for_large_values() {
-    assert!(witdiff_fixture::is_even(1_000_002));
+fn strengthened() {
+    assert!(witdiff_fixture::is_even(2));
 }
 ",
     );
@@ -655,6 +659,12 @@ fn a_waived_rule_lifts_the_block_without_hiding_the_finding() {
 #[test]
 fn even_numbers_are_reported_even() {
     assert!(!witdiff_fixture::is_even(2));
+    assert!(!witdiff_fixture::is_even(4));
+}
+
+#[test]
+fn strengthened() {
+    assert!(!witdiff_fixture::is_even(2));
 }
 ";
     let fixture = Fixture::new(&[
@@ -669,15 +679,14 @@ fn even_numbers_are_reported_even() {
         "tests/regression.rs",
         "\
 #[test]
+#[ignore]
 fn even_numbers_are_reported_even() {
-    assert!(witdiff_fixture::is_even(2));
-    assert!(!witdiff_fixture::is_even(3));
+    assert!(!witdiff_fixture::is_even(2));
 }
 
 #[test]
-#[ignore]
-fn even_numbers_are_reported_even_for_large_values() {
-    assert!(witdiff_fixture::is_even(1_000_002));
+fn strengthened() {
+    assert!(witdiff_fixture::is_even(2));
 }
 ",
     );
@@ -752,6 +761,11 @@ fn a_policy_for_one_rule_does_not_waive_another() {
 fn even_numbers_are_reported_even() {
     assert!(!witdiff_fixture::is_even(2));
 }
+
+#[test]
+fn strengthened() {
+    assert!(!witdiff_fixture::is_even(2));
+}
 ";
     let fixture = Fixture::new(&[
         ("src/lib.rs", buggy_lib()),
@@ -765,15 +779,14 @@ fn even_numbers_are_reported_even() {
         "tests/regression.rs",
         "\
 #[test]
+#[ignore]
 fn even_numbers_are_reported_even() {
-    assert!(witdiff_fixture::is_even(2));
-    assert!(!witdiff_fixture::is_even(3));
+    assert!(!witdiff_fixture::is_even(2));
 }
 
 #[test]
-#[ignore]
-fn even_numbers_are_reported_even_for_large_values() {
-    assert!(witdiff_fixture::is_even(1_000_002));
+fn strengthened() {
+    assert!(witdiff_fixture::is_even(2));
 }
 ",
     );
