@@ -19,8 +19,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use sha2::{Digest, Sha256};
 
-use crate::model::ReceiptSignature;
+use crate::model::{Receipt, ReceiptSignature, RunResult};
 
 /// The domain separator mixed into the signed bytes.
 ///
@@ -132,6 +133,274 @@ pub fn verify_signature(
     Ok(verifying
         .verify(&signed_bytes(status, digest), &parsed)
         .is_ok())
+}
+
+// ---------------------------------------------------------------------------
+// v2 attestation: bind every material claim, not just status + digest.
+// ---------------------------------------------------------------------------
+
+/// Domain separator for the v2 attestation payload.
+pub const ATTESTATION_DOMAIN: &[u8] = b"witdiff.attestation.v2\0";
+
+/// The schema identifier recorded on an [`crate::model::Attestation`].
+pub const ATTESTATION_SCHEMA: &str = "witdiff.attestation.v2";
+
+fn put_field(buffer: &mut Vec<u8>, bytes: &[u8]) {
+    buffer.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    buffer.extend_from_slice(bytes);
+}
+
+fn put_u64(buffer: &mut Vec<u8>, value: u64) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_i64(buffer: &mut Vec<u8>, value: i64) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_bool(buffer: &mut Vec<u8>, value: bool) {
+    buffer.push(u8::from(value));
+}
+
+fn put_run(buffer: &mut Vec<u8>, run: Option<&RunResult>) {
+    match run {
+        None => put_bool(buffer, false),
+        Some(run) => {
+            put_bool(buffer, true);
+            put_bool(buffer, run.success);
+            match run.exit_code {
+                Some(code) => {
+                    put_bool(buffer, true);
+                    put_i64(buffer, i64::from(code));
+                }
+                None => put_bool(buffer, false),
+            }
+            put_field(
+                buffer,
+                run.failure_kind
+                    .as_ref()
+                    .map_or("", |kind| kind.as_str())
+                    .as_bytes(),
+            );
+            put_u64(buffer, run.repeats as u64);
+            put_field(buffer, run.stability.as_str().as_bytes());
+            put_bool(buffer, run.timed_out);
+        }
+    }
+}
+
+/// The canonical bytes a v2 attestation signs.
+///
+/// Fixed field order, every variable-length field length-prefixed, vectors
+/// count-prefixed and sorted where their natural order is not deterministic.
+/// `signature` and `attestation` are deliberately excluded so neither signs
+/// itself. Human prose in `notes` is excluded because it is not a claim the
+/// verdict rests on.
+pub fn attestation_bytes(receipt: &Receipt) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    buffer.extend_from_slice(ATTESTATION_DOMAIN);
+    put_field(&mut buffer, ATTESTATION_SCHEMA.as_bytes());
+    put_field(&mut buffer, receipt.schema_version.as_bytes());
+    put_field(&mut buffer, receipt.status.as_str().as_bytes());
+    put_field(&mut buffer, receipt.reason.as_str().as_bytes());
+    put_bool(&mut buffer, receipt.evidence_fresh);
+    put_bool(&mut buffer, receipt.red_green_proven);
+    put_field(
+        &mut buffer,
+        receipt
+            .verification_digest
+            .as_deref()
+            .unwrap_or("")
+            .as_bytes(),
+    );
+    put_field(
+        &mut buffer,
+        receipt.inputs_digest.as_deref().unwrap_or("").as_bytes(),
+    );
+    put_field(
+        &mut buffer,
+        receipt.base_commit.as_deref().unwrap_or("").as_bytes(),
+    );
+    put_field(&mut buffer, receipt.head_commit.as_bytes());
+    put_field(&mut buffer, receipt.test_selection.as_str().as_bytes());
+    match &receipt.effective_test_command {
+        Some(arguments) => {
+            put_u64(&mut buffer, arguments.len() as u64);
+            for argument in arguments {
+                put_field(&mut buffer, argument.as_bytes());
+            }
+        }
+        None => put_u64(&mut buffer, 0),
+    }
+    put_run(&mut buffer, Some(&receipt.head_run));
+    put_run(&mut buffer, receipt.base_control_run.as_ref());
+    put_run(&mut buffer, receipt.base_run.as_ref());
+    let environment = serde_json::to_vec(&receipt.environment).unwrap_or_default();
+    put_field(&mut buffer, &environment);
+
+    let mut findings: Vec<String> = receipt
+        .integrity_findings
+        .iter()
+        .map(|finding| {
+            format!(
+                "{}\0{}\0{}\0{}",
+                finding.rule,
+                finding.path,
+                finding.severity.as_str(),
+                finding.line
+            )
+        })
+        .collect();
+    findings.sort();
+    put_u64(&mut buffer, findings.len() as u64);
+    for finding in findings {
+        put_field(&mut buffer, finding.as_bytes());
+    }
+
+    let mut waivers: Vec<String> = receipt
+        .waivers
+        .iter()
+        .map(|waiver| {
+            format!(
+                "{}\0{}\0{}\0{:?}",
+                waiver.rule, waiver.path, waiver.reason, waiver.source
+            )
+        })
+        .collect();
+    waivers.sort();
+    put_u64(&mut buffer, waivers.len() as u64);
+    for waiver in waivers {
+        put_field(&mut buffer, waiver.as_bytes());
+    }
+
+    buffer
+}
+
+/// Sign every material claim of a finalized receipt.
+pub fn attest(receipt: &Receipt, key_path: &Path) -> Result<crate::model::Attestation> {
+    if !key_path.is_file() {
+        anyhow::bail!(
+            "the signing key {} does not exist; WitDiff never creates one",
+            key_path.display()
+        );
+    }
+    let signing = read_seed(key_path)?;
+    let payload = attestation_bytes(receipt);
+    let payload_digest = hex::encode(Sha256::digest(&payload));
+    let signature: Signature = signing.sign(&payload);
+    Ok(crate::model::Attestation {
+        schema_version: ATTESTATION_SCHEMA.to_owned(),
+        algorithm: "ed25519".to_owned(),
+        payload_digest,
+        value: STANDARD.encode(signature.to_bytes()),
+    })
+}
+
+/// Verify a v2 attestation against the receipt as it now stands.
+///
+/// Returns `Ok(false)` for a well-formed attestation that simply does not cover
+/// this receipt (a tampered field), and an `Err` only for a malformed or
+/// unsupported attestation or key.
+pub fn verify_attestation(
+    receipt: &Receipt,
+    attestation: &crate::model::Attestation,
+    key_path: &Path,
+) -> Result<bool> {
+    if attestation.schema_version != ATTESTATION_SCHEMA {
+        anyhow::bail!(
+            "unsupported attestation schema `{}`; expected {ATTESTATION_SCHEMA}",
+            attestation.schema_version
+        );
+    }
+    if attestation.algorithm != "ed25519" {
+        anyhow::bail!(
+            "unsupported attestation algorithm `{}`; expected ed25519",
+            attestation.algorithm
+        );
+    }
+    if !key_path.is_file() {
+        anyhow::bail!(
+            "the verifying key {} does not exist; WitDiff never creates one",
+            key_path.display()
+        );
+    }
+    let payload = attestation_bytes(receipt);
+    if hex::encode(Sha256::digest(&payload)) != attestation.payload_digest {
+        return Ok(false);
+    }
+    let raw = STANDARD
+        .decode(attestation.value.as_bytes())
+        .with_context(|| format!("the attestation is not valid base64: {}", attestation.value))?;
+    let parsed = Signature::from_slice(&raw)
+        .context("the attestation is not a 64-byte Ed25519 signature")?;
+    let verifying = public_key_from(key_path)?;
+    Ok(verifying.verify(&payload, &parsed).is_ok())
+}
+
+/// What a receipt's signature material actually guarantees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttestationOutcome {
+    /// The receipt carries no signature material at all.
+    Unsigned,
+    /// Only the legacy status+digest signature is present and valid.
+    LegacyOnly { valid: bool },
+    /// A v2 attestation is present, so all material claims are covered.
+    Attested { valid: bool },
+    /// Both schemes are present and disagree, which must be treated as untrusted.
+    Disagreement { legacy: bool, attestation: bool },
+}
+
+impl AttestationOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsigned => "unsigned",
+            Self::LegacyOnly { .. } => "legacy",
+            Self::Attested { .. } => "attested",
+            Self::Disagreement { .. } => "disagreement",
+        }
+    }
+
+    /// Whether the receipt's claims are authenticated (fully or, for a legacy
+    /// receipt, only as far as status + digest).
+    pub fn is_valid(self) -> bool {
+        matches!(
+            self,
+            Self::LegacyOnly { valid: true } | Self::Attested { valid: true }
+        )
+    }
+}
+
+/// Verify whatever signature material a receipt carries, preferring the v2
+/// attestation and reporting precisely which guarantee holds.
+pub fn verify_receipt_signatures(receipt: &Receipt, key_path: &Path) -> Result<AttestationOutcome> {
+    let legacy = match (&receipt.signature, receipt.verification_digest.as_deref()) {
+        (Some(signature), Some(digest)) => Some(verify_signature(
+            receipt.status.as_str(),
+            digest,
+            signature,
+            key_path,
+        )?),
+        _ => None,
+    };
+    let attestation = match &receipt.attestation {
+        Some(attestation) => Some(verify_attestation(receipt, attestation, key_path)?),
+        None => None,
+    };
+    Ok(match (legacy, attestation) {
+        (Some(legacy), Some(attestation)) => {
+            if legacy == attestation {
+                AttestationOutcome::Attested { valid: attestation }
+            } else {
+                AttestationOutcome::Disagreement {
+                    legacy,
+                    attestation,
+                }
+            }
+        }
+        (Some(valid), None) => AttestationOutcome::LegacyOnly { valid },
+        (None, Some(valid)) => AttestationOutcome::Attested { valid },
+        (None, None) => AttestationOutcome::Unsigned,
+    })
 }
 
 #[cfg(test)]

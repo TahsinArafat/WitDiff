@@ -39,7 +39,10 @@ pub struct ChangedFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectReport {
     pub repo_root: String,
+    /// The base as the user named it (a ref, possibly mutable), for display.
     pub base: String,
+    /// The same base resolved to an immutable commit SHA.
+    pub base_commit: String,
     pub head_commit: String,
     pub workspace_dirty: bool,
     pub changed_files: Vec<ChangedFile>,
@@ -95,6 +98,20 @@ pub enum FailureKind {
     /// nothing about the change.
     Timeout,
     Unknown,
+}
+
+impl FailureKind {
+    /// Stable token used in the v2 attestation payload and by consumers.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::TestFailure => "test_failure",
+            Self::CompileError => "compile_error",
+            Self::CommandFailure => "command_failure",
+            Self::SpawnFailure => "spawn_failure",
+            Self::Timeout => "timeout",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,6 +334,22 @@ impl Receipt {
         fingerprint: &str,
         digest: Option<&str>,
     ) -> ReceiptFreshness {
+        self.freshness_with_inputs(head_commit, fingerprint, digest, None)
+    }
+
+    /// As [`Self::freshness`], but also checks the strong input manifest when
+    /// both the receipt and the caller carry one.
+    ///
+    /// The strong digest is preferred: it names the working-tree production that
+    /// was verified, which the legacy `verification_digest` does not. When the
+    /// receipt predates the manifest, the legacy digest is used instead.
+    pub fn freshness_with_inputs(
+        &self,
+        head_commit: &str,
+        fingerprint: &str,
+        digest: Option<&str>,
+        current_inputs: Option<&str>,
+    ) -> ReceiptFreshness {
         let mut reasons = Vec::new();
         if self.head_commit != head_commit {
             reasons.push(format!(
@@ -332,7 +365,15 @@ impl Receipt {
         // inputs differ, even when the fingerprint happens to match. On a clean
         // tree the fingerprint is identical for any content, so this catches
         // what the other two checks cannot.
-        if let (Some(recorded), Some(current)) = (self.verification_digest.as_deref(), digest) {
+        if let (Some(recorded), Some(current)) = (self.inputs_digest.as_deref(), current_inputs) {
+            if recorded != current {
+                reasons.push(
+                    "the verified inputs have changed since the receipt was written".to_owned(),
+                );
+            }
+        } else if let (Some(recorded), Some(current)) =
+            (self.verification_digest.as_deref(), digest)
+        {
             if recorded != current {
                 reasons.push(
                     "the verified inputs have changed since the receipt was written".to_owned(),
@@ -384,6 +425,25 @@ pub struct ReceiptSignature {
     /// Stored so a consumer can check the signature against the value in the
     /// same receipt without recomputing it from the repository.
     pub digest: String,
+}
+
+/// A versioned Ed25519 attestation over every material claim of a receipt.
+///
+/// See `witdiff.attestation.v2`. Unlike [`ReceiptSignature`], which covers only
+/// the status and the verification digest, this covers the reason, freshness,
+/// the red/green flag, run outcomes, findings, waivers, the environment and the
+/// input identity. The signature is over a canonical payload whose digest is
+/// recorded here for readability and mismatch detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attestation {
+    /// `witdiff.attestation.v2`.
+    pub schema_version: String,
+    /// `ed25519`.
+    pub algorithm: String,
+    /// SHA-256 (hex) of the canonical payload that was signed.
+    pub payload_digest: String,
+    /// Base64 Ed25519 signature over the canonical payload bytes.
+    pub value: String,
 }
 
 /// Whether a detached signature is present and covers the recorded digest.
@@ -514,6 +574,252 @@ impl Receipt {
         self.reason
             .remediation()
             .unwrap_or_else(|| self.status.remediation())
+    }
+}
+
+/// Whether a receipt is being validated as it is finalized or after loading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationMode {
+    /// A receipt this run just produced. Proof-completeness rules apply.
+    Fresh,
+    /// A receipt read from disk, possibly written by an older version.
+    /// Only self-consistency is checked; legacy fields may be absent.
+    Loaded,
+}
+
+/// One way a receipt contradicts itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvariantViolation {
+    /// Stable machine token, e.g. `verified_without_proof`.
+    pub code: &'static str,
+    pub detail: String,
+}
+
+/// Check a receipt against the documented invariant table.
+///
+/// `Fresh` receipts must satisfy every rule, including that a proof status is
+/// backed by the runs it claims. `Loaded` receipts are checked only for
+/// self-consistency, so a receipt written before an optional field existed still
+/// loads. `red_green_proven` is a raw observation and may be true on a
+/// `not_verified` receipt; the status, not the flag, is the proof.
+pub fn validate_receipt(
+    receipt: &Receipt,
+    mode: ValidationMode,
+) -> Result<(), Vec<InvariantViolation>> {
+    let mut violations = Vec::new();
+    macro_rules! fail {
+        ($code:expr, $detail:expr) => {
+            violations.push(InvariantViolation {
+                code: $code,
+                detail: $detail,
+            })
+        };
+    }
+
+    if receipt.schema_version != "witdiff.receipt.v1" {
+        fail!(
+            "unknown_schema",
+            format!("schema_version is `{}`", receipt.schema_version)
+        );
+    }
+    if chrono::DateTime::parse_from_rfc3339(&receipt.generated_at).is_err() {
+        fail!(
+            "invalid_generated_at",
+            format!("generated_at `{}` is not RFC 3339", receipt.generated_at)
+        );
+    }
+    if let (Some(signature), Some(digest)) =
+        (&receipt.signature, receipt.verification_digest.as_deref())
+    {
+        if signature.digest != digest {
+            fail!(
+                "signature_digest_mismatch",
+                "the legacy signature covers a different digest".to_owned()
+            );
+        }
+    }
+    match (
+        receipt.inputs_digest.as_deref(),
+        receipt.input_manifest.as_ref(),
+    ) {
+        (Some(_), None) => fail!(
+            "inputs_digest_without_manifest",
+            "inputs_digest is present but input_manifest is not".to_owned()
+        ),
+        (Some(digest), Some(manifest)) => {
+            let recomputed = crate::digest::manifest_digest(manifest);
+            if recomputed != digest {
+                fail!(
+                    "inputs_digest_mismatch",
+                    "input_manifest does not hash to inputs_digest".to_owned()
+                );
+            }
+        }
+        (None, Some(_)) => fail!(
+            "manifest_without_digest",
+            "input_manifest is present but inputs_digest is not".to_owned()
+        ),
+        (None, None) => {}
+    }
+
+    // Status/reason coherence. Skipped for receipts written before `reason`
+    // existed, which cannot be checked without inventing a cause.
+    if receipt.reason != Reason::Unrecorded {
+        match receipt.status {
+            VerificationStatus::Verified => {
+                if receipt.reason != Reason::Proven {
+                    fail!(
+                        "verified_reason_mismatch",
+                        format!(
+                            "verified receipt carries reason `{}`",
+                            receipt.reason.as_str()
+                        )
+                    );
+                }
+            }
+            VerificationStatus::VerifiedWithWarnings => {
+                if receipt.reason != Reason::ProvenWithIntegrityWarnings {
+                    fail!(
+                        "warnings_reason_mismatch",
+                        format!(
+                            "verified_with_warnings carries reason `{}`",
+                            receipt.reason.as_str()
+                        )
+                    );
+                }
+            }
+            VerificationStatus::NotVerified => {
+                if matches!(
+                    receipt.reason,
+                    Reason::Proven | Reason::ProvenWithIntegrityWarnings
+                ) {
+                    fail!(
+                        "not_verified_claims_proof",
+                        format!("not_verified carries reason `{}`", receipt.reason.as_str())
+                    );
+                }
+            }
+            VerificationStatus::NoChangedTests => {
+                if !receipt.changed_test_files.is_empty() {
+                    fail!(
+                        "nothing_to_prove_with_tests",
+                        "no_changed_tests names changed test files".to_owned()
+                    );
+                }
+            }
+            VerificationStatus::HeadFailed | VerificationStatus::BaseIncompatible => {}
+        }
+        if receipt.status == VerificationStatus::BaseIncompatible
+            && receipt.reason != Reason::TestDidNotCompileOnBase
+        {
+            fail!(
+                "base_incompatible_reason_mismatch",
+                format!(
+                    "base_incompatible carries reason `{}`",
+                    receipt.reason.as_str()
+                )
+            );
+        }
+    }
+
+    if mode == ValidationMode::Fresh {
+        // A raw red/green observation must be backed by a failing base run for a
+        // test reason. Without this, a hand-built `red_green_proven: true` would
+        // be accepted.
+        if receipt.red_green_proven {
+            let backed = receipt.base_run.as_ref().is_some_and(|run| {
+                !run.success && run.failure_kind == Some(FailureKind::TestFailure)
+            });
+            if !backed {
+                fail!(
+                    "red_green_without_failure",
+                    "red_green_proven is set without a failing TestFailure base run".to_owned()
+                );
+            }
+        }
+        match receipt.status {
+            VerificationStatus::Verified | VerificationStatus::VerifiedWithWarnings => {
+                if !receipt.red_green_proven {
+                    fail!(
+                        "verified_without_red_green",
+                        "a proof status requires red_green_proven".to_owned()
+                    );
+                }
+                if !receipt.evidence_fresh {
+                    fail!(
+                        "verified_with_stale_evidence",
+                        "a proof status requires fresh evidence".to_owned()
+                    );
+                }
+                if !receipt.head_run.success {
+                    fail!(
+                        "verified_with_failing_head",
+                        "a proof status requires a passing HEAD run".to_owned()
+                    );
+                }
+                if receipt.effective_test_command.is_none() {
+                    fail!(
+                        "verified_without_command",
+                        "a proof status requires the effective command".to_owned()
+                    );
+                }
+                if receipt.status == VerificationStatus::VerifiedWithWarnings
+                    && receipt.integrity_findings.is_empty()
+                {
+                    fail!(
+                        "warnings_without_findings",
+                        "verified_with_warnings requires at least one finding".to_owned()
+                    );
+                }
+            }
+            VerificationStatus::NoChangedTests => {
+                if receipt.red_green_proven {
+                    fail!(
+                        "nothing_to_prove_with_proof",
+                        "no_changed_tests must not claim red/green".to_owned()
+                    );
+                }
+            }
+            VerificationStatus::HeadFailed => {
+                if receipt.head_run.success {
+                    fail!(
+                        "head_failed_with_passing_head",
+                        "head_failed requires a failing HEAD run".to_owned()
+                    );
+                }
+                if receipt.base_run.is_some() {
+                    fail!(
+                        "head_failed_with_base_run",
+                        "head_failed must not have run the base experiment".to_owned()
+                    );
+                }
+            }
+            VerificationStatus::BaseIncompatible => {
+                if receipt.red_green_proven {
+                    fail!(
+                        "base_incompatible_with_proof",
+                        "base_incompatible must not claim red/green".to_owned()
+                    );
+                }
+                let compiled_failure = receipt
+                    .base_run
+                    .as_ref()
+                    .is_some_and(|run| run.failure_kind == Some(FailureKind::CompileError));
+                if !compiled_failure {
+                    fail!(
+                        "base_incompatible_without_compile_error",
+                        "base_incompatible requires a CompileError base run".to_owned()
+                    );
+                }
+            }
+            VerificationStatus::NotVerified => {}
+        }
+    }
+
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
     }
 }
 
@@ -666,7 +972,16 @@ pub struct Receipt {
     pub generated_at: String,
     pub status: VerificationStatus,
     pub repo_root: String,
+    /// The base as it was named when the receipt was produced.
     pub base: String,
+    /// The base resolved to an immutable commit SHA.
+    ///
+    /// Additive in v1: a receipt written before this field existed omits it. Its
+    /// absence is not a validation failure; a consumer that needs an immutable
+    /// base should resolve `base` itself, and `input_manifest.base_sha` carries
+    /// the same fact for a receipt that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
     pub head_commit: String,
     pub workspace_fingerprint_before: String,
     pub workspace_fingerprint_after: String,
@@ -735,6 +1050,22 @@ pub struct Receipt {
     /// existed still parse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_digest: Option<String>,
+    /// The strong identity of the inputs actually executed.
+    ///
+    /// Unlike `verification_digest`, this covers the working-tree production
+    /// content that was verified (not the base revision), plus added, untracked,
+    /// deleted, binary and symlinked inputs. Additive in v1 and optional; a
+    /// receipt written before it existed still parses, and its absence means
+    /// only the weaker legacy identity is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs_digest: Option<String>,
+    /// The manifest `inputs_digest` was computed from.
+    ///
+    /// Stored so a reader can recompute freshness from the recorded inputs
+    /// rather than from whatever configuration exists now. A receipt with
+    /// `inputs_digest` always carries this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_manifest: Option<crate::digest::VerificationInputManifest>,
     /// A detached Ed25519 signature over `verification_digest`.
     ///
     /// Proves the receipt has not been edited since the run, and that the
@@ -745,6 +1076,14 @@ pub struct Receipt {
     /// a fact and not a failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<ReceiptSignature>,
+    /// A v2 attestation binding all material claims of this receipt.
+    ///
+    /// The legacy `signature` covers only the status and the digest. This binds
+    /// the reason, freshness, red/green flag, run outcomes, findings, waivers,
+    /// environment and the strong input identity as well. Additive in v1 and
+    /// optional; a verifier that finds it should prefer it and say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<Attestation>,
     /// Whether a signing key was configured for this run.
     ///
     /// Additive in v1 and omitted when signing was not requested. Recorded so

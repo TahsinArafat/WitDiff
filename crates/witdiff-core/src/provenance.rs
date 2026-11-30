@@ -204,8 +204,36 @@ pub fn append(repo_root: &Path, receipt_digest: &str) -> Result<ChainEntry> {
         .with_context(|| format!("failed creating {}", parent.display()))?;
     let bytes =
         serde_json::to_vec_pretty(&chain).context("failed serializing the provenance chain")?;
-    std::fs::write(&path, bytes).with_context(|| format!("failed writing {}", path.display()))?;
+    // Atomic replace: a crash mid-write must not leave a truncated JSON file
+    // that looks like a corrupted chain. Write a sibling temp file and rename
+    // over the target, which is atomic on the same filesystem.
+    let temporary = temporary_sibling(&path);
+    std::fs::write(&temporary, &bytes)
+        .with_context(|| format!("failed writing {}", temporary.display()))?;
+    if let Err(error) = std::fs::rename(&temporary, &path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error).with_context(|| format!("failed replacing {}", path.display()));
+    }
     Ok(entry)
+}
+
+/// A unique sibling path for the atomic rename.
+///
+/// Derived from the process id and a counter so two appends in one process do
+/// not collide, and kept beside the target so the rename stays on one
+/// filesystem.
+fn temporary_sibling(path: &Path) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("provenance.json");
+    path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{sequence}",
+        std::process::id()
+    ))
 }
 
 /// Check that a stored chain is intact.

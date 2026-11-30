@@ -1976,7 +1976,7 @@ fn the_environment_does_not_affect_the_verification_digest() {
     let head = repo.head_commit().expect("head");
     let recomputed = witdiff_core::digest::collect(
         &repo,
-        &receipt.base,
+        receipt.base_commit.as_deref().unwrap_or(&receipt.base),
         &head,
         &config.verification.test_command,
         &receipt.changed_test_files,

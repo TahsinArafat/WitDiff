@@ -58,13 +58,32 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    /// Reject a sandbox configuration that cannot be honoured.
+    ///
+    /// `None` means no sandbox was requested, which is a deliberate choice.
+    /// `Some("")` or whitespace means the key *was* set and cannot describe an
+    /// image; treating that as "no sandbox" would silently run the candidate's
+    /// test command on the host, so it is refused instead.
+    pub fn validate_config(config: &crate::config::VerificationConfig) -> Result<()> {
+        if let Some(image) = &config.sandbox_image {
+            if image.trim().is_empty() {
+                bail!(
+                    "verification.sandbox_image is configured but empty; refusing to run \
+                     the candidate's test command on the host. Set a real image or remove \
+                     the key."
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Build the sandbox a configuration asks for, or `None` when it does not
     /// ask for one.
     ///
-    /// An image that is configured but empty is treated as no sandbox: a typo
-    /// that silently ran commands on the host would be worse than a typo that
-    /// failed loudly, so an empty value is refused by the caller instead of
-    /// being used as an image name.
+    /// The caller must first call [`Self::validate_config`], which distinguishes
+    /// an absent sandbox from a configured-but-empty one. `from_config` returns
+    /// `None` for an empty image so it can never itself become a host fallback
+    /// after validation has passed.
     pub fn from_config(config: &crate::config::VerificationConfig) -> Option<Self> {
         let image = config.sandbox_image.as_ref()?.trim();
         if image.is_empty() {

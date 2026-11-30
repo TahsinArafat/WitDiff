@@ -34,9 +34,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::config::Config;
 use crate::git::GitRepo;
+use crate::model::{ChangeKind, ChangedFile};
 
 /// The digest of one verification's inputs.
 ///
@@ -154,6 +157,289 @@ pub fn is_ignorable(path: &Path) -> bool {
             .as_os_str()
             .to_str()
             .is_some_and(|name| IGNORED.contains(&name))
+    })
+}
+
+/// Domain separator for the strong input manifest digest.
+///
+/// Distinct from the legacy `witdiff.verification-digest.v1` so the two can
+/// never be confused, and so a signature over one cannot be replayed as the
+/// other.
+pub const MANIFEST_DOMAIN: &[u8] = b"witdiff.verification-inputs.v1\0";
+
+/// Whether a manifested input is present or absent at the revision it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryState {
+    Present,
+    Deleted,
+}
+
+/// One content-bound input of a verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestEntry {
+    /// Namespaced path, e.g. `head:src/lib.rs` or `base:src/lib.rs`.
+    pub key: String,
+    pub state: EntryState,
+    /// Git-style mode (`0o100644`, `0o100755`, `0o120000`), or `0` when absent.
+    pub mode: u32,
+    pub size: u64,
+    /// SHA-256 of the exact bytes; empty when `state` is `Deleted`.
+    pub content_digest: String,
+}
+
+/// The material facts that identify a verification's inputs.
+///
+/// Unlike the legacy `verification_digest`, this covers the **working-tree
+/// production content that was actually verified**, not the base revision, and
+/// represents added, untracked, deleted, binary and symlinked inputs. Inline
+/// `#[cfg(test)]` edits are covered because the production file that contains
+/// them is itself a changed working-tree path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationInputManifest {
+    /// The base resolved to an immutable commit.
+    pub base_sha: String,
+    /// The base as named, for display only. Not hashed.
+    pub base_ref: String,
+    pub head_sha: String,
+    pub test_command: Vec<String>,
+    /// `full_suite` or `targeted`.
+    pub test_selection: String,
+    /// Digest of the outcome-affecting configuration.
+    pub config_digest: String,
+    /// Sorted by `key`.
+    pub entries: Vec<ManifestEntry>,
+}
+
+impl VerificationInputManifest {
+    /// Deterministic, unambiguous serialization.
+    ///
+    /// Every field and vector element is length-prefixed, so no two distinct
+    /// inputs can concatenate to the same bytes even if a separator is missing.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(MANIFEST_DOMAIN);
+        for text in [
+            &self.base_sha,
+            &self.base_ref,
+            &self.head_sha,
+            &self.test_selection,
+            &self.config_digest,
+        ] {
+            put_field(&mut buffer, text.as_bytes());
+        }
+        put_u64(&mut buffer, self.test_command.len() as u64);
+        for argument in &self.test_command {
+            put_field(&mut buffer, argument.as_bytes());
+        }
+        put_u64(&mut buffer, self.entries.len() as u64);
+        for entry in &self.entries {
+            put_field(&mut buffer, entry.key.as_bytes());
+            buffer.push(match entry.state {
+                EntryState::Present => 0,
+                EntryState::Deleted => 1,
+            });
+            put_u32(&mut buffer, entry.mode);
+            put_u64(&mut buffer, entry.size);
+            put_field(&mut buffer, entry.content_digest.as_bytes());
+        }
+        buffer
+    }
+}
+
+fn put_field(buffer: &mut Vec<u8>, bytes: &[u8]) {
+    put_u64(buffer, bytes.len() as u64);
+    buffer.extend_from_slice(bytes);
+}
+
+fn put_u64(buffer: &mut Vec<u8>, value: u64) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(buffer: &mut Vec<u8>, value: u32) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+/// The strong identity of a verification's inputs.
+pub fn manifest_digest(manifest: &VerificationInputManifest) -> String {
+    hex::encode(Sha256::digest(manifest.encode()))
+}
+
+fn content_digest_bytes(content: &[u8]) -> String {
+    hex::encode(Sha256::digest(content))
+}
+
+/// Hash the outcome-affecting configuration.
+///
+/// The base *name* and the signing key location are deliberately excluded: the
+/// base commit is already in the manifest, and a key path is not an input to the
+/// experiment. Everything that can change what runs or how a finding is weighted
+/// is included, so editing `witdiff.toml` cannot silently change the verdict
+/// under a fixed identity.
+fn config_digest(config: &Config) -> String {
+    let mut sanitized = config.clone();
+    sanitized.verification.base = None;
+    sanitized.verification.signing_key = None;
+    let bytes = serde_json::to_vec(&sanitized).unwrap_or_default();
+    content_digest_bytes(&bytes)
+}
+
+/// Collect the strong input manifest for a verification.
+///
+/// Reads every changed path from the working tree by raw bytes (so binary and
+/// non-UTF-8 content is represented), records deletions and renames, records the
+/// base production the transplant leaves behind, and binds the effective command,
+/// selection mode and configuration.
+#[allow(clippy::too_many_arguments)]
+pub fn collect_manifest(
+    repo: &GitRepo,
+    base_sha: &str,
+    base_ref: &str,
+    head_sha: &str,
+    test_command: &[String],
+    test_selection: &str,
+    config: &Config,
+    changed_files: &[ChangedFile],
+) -> Result<VerificationInputManifest> {
+    let mut entries: BTreeMap<String, ManifestEntry> = BTreeMap::new();
+
+    for file in changed_files {
+        let key = format!("head:{}", file.path);
+        if matches!(file.kind, ChangeKind::Deleted) {
+            entries.insert(
+                key.clone(),
+                ManifestEntry {
+                    key,
+                    state: EntryState::Deleted,
+                    mode: 0,
+                    size: 0,
+                    content_digest: String::new(),
+                },
+            );
+        } else {
+            // A symlink is identified by its target, not the target's content:
+            // repointing it is a different input even when the bytes it resolves
+            // to are unchanged.
+            let bytes = match repo.symlink_target(&file.path)? {
+                Some(target) => Some(target),
+                None => repo.worktree_bytes(&file.path)?,
+            };
+            let mode = repo.entry_mode(&file.path)?;
+            let entry = match bytes {
+                Some(bytes) => ManifestEntry {
+                    key: key.clone(),
+                    state: EntryState::Present,
+                    mode,
+                    size: bytes.len() as u64,
+                    content_digest: content_digest_bytes(&bytes),
+                },
+                None => ManifestEntry {
+                    key: key.clone(),
+                    state: EntryState::Deleted,
+                    mode: 0,
+                    size: 0,
+                    content_digest: String::new(),
+                },
+            };
+            entries.insert(key, entry);
+        }
+
+        // A rename also removes the source path at head. Record it so the
+        // identity changes if the source is unexpectedly still present.
+        if let Some(previous) = &file.previous_path {
+            let previous_key = format!("head:{previous}");
+            entries
+                .entry(previous_key.clone())
+                .or_insert(ManifestEntry {
+                    key: previous_key,
+                    state: EntryState::Deleted,
+                    mode: 0,
+                    size: 0,
+                    content_digest: String::new(),
+                });
+        }
+
+        // The base production content the base experiment runs against.
+        if !file.is_test && !matches!(file.kind, ChangeKind::Deleted) {
+            if let Some(bytes) = repo.show_bytes_at(base_sha, &file.path)? {
+                let base_key = format!("base:{}", file.path);
+                entries.insert(
+                    base_key.clone(),
+                    ManifestEntry {
+                        key: base_key,
+                        state: EntryState::Present,
+                        mode: 0,
+                        size: bytes.len() as u64,
+                        content_digest: content_digest_bytes(&bytes),
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(VerificationInputManifest {
+        base_sha: base_sha.to_owned(),
+        base_ref: base_ref.to_owned(),
+        head_sha: head_sha.to_owned(),
+        test_command: test_command.to_vec(),
+        test_selection: test_selection.to_owned(),
+        config_digest: config_digest(config),
+        entries: entries.into_values().collect(),
+    })
+}
+
+/// Rebuild a recorded manifest from the current working tree.
+///
+/// Freshness must be judged against the inputs a receipt actually recorded, not
+/// against whatever configuration exists now. The recorded identity fields
+/// (base SHA, head SHA, command, selection, config digest) are preserved; only
+/// the content of the named entries is re-read. If any input changed, the
+/// recomputed digest differs.
+pub fn recompute_manifest(
+    repo: &GitRepo,
+    recorded: &VerificationInputManifest,
+) -> Result<VerificationInputManifest> {
+    let mut entries = Vec::with_capacity(recorded.entries.len());
+    for entry in &recorded.entries {
+        let (state, mode, bytes) = if let Some(path) = entry.key.strip_prefix("head:") {
+            match repo.symlink_target(path)? {
+                Some(target) => (EntryState::Present, repo.entry_mode(path)?, Some(target)),
+                None => match repo.worktree_bytes(path)? {
+                    Some(bytes) => (EntryState::Present, repo.entry_mode(path)?, Some(bytes)),
+                    None => (EntryState::Deleted, 0, None),
+                },
+            }
+        } else if let Some(path) = entry.key.strip_prefix("base:") {
+            match repo.show_bytes_at(&recorded.base_sha, path)? {
+                Some(bytes) => (EntryState::Present, 0, Some(bytes)),
+                None => (EntryState::Deleted, 0, None),
+            }
+        } else {
+            // An unknown namespace cannot be re-read; preserve it so the digest
+            // still differs if it was tampered with.
+            entries.push(entry.clone());
+            continue;
+        };
+        entries.push(ManifestEntry {
+            key: entry.key.clone(),
+            state,
+            mode,
+            size: bytes.as_ref().map_or(0, |bytes| bytes.len() as u64),
+            content_digest: bytes
+                .as_deref()
+                .map(content_digest_bytes)
+                .unwrap_or_default(),
+        });
+    }
+
+    Ok(VerificationInputManifest {
+        base_sha: recorded.base_sha.clone(),
+        base_ref: recorded.base_ref.clone(),
+        head_sha: recorded.head_sha.clone(),
+        test_command: recorded.test_command.clone(),
+        test_selection: recorded.test_selection.clone(),
+        config_digest: recorded.config_digest.clone(),
+        entries,
     })
 }
 

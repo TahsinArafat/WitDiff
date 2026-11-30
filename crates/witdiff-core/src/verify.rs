@@ -19,11 +19,32 @@ use crate::{
     selection::{build_targeted_command, SelectionOutcome},
 };
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct VerifyOptions {
     pub requested_base: Option<String>,
     pub command: Option<CommandSpec>,
     pub keep_worktree: bool,
+    /// Test-only hook invoked after the evidence runs but before the final
+    /// freshness snapshot.
+    ///
+    /// It exists so a regression test can deterministically move a tracked file
+    /// during finalization and assert that the persisted verdict is downgraded
+    /// *and* that the signature covers the downgraded status. Production callers
+    /// leave it `None`.
+    #[doc(hidden)]
+    pub after_evidence_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for VerifyOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerifyOptions")
+            .field("requested_base", &self.requested_base)
+            .field("command", &self.command)
+            .field("keep_worktree", &self.keep_worktree)
+            .field("after_evidence_hook", &self.after_evidence_hook.is_some())
+            .finish()
+    }
 }
 
 /// Whether a changed path is WitDiff's own configuration.
@@ -44,8 +65,12 @@ pub fn inspect_repository(
     requested_base: Option<&str>,
 ) -> Result<InspectReport> {
     let base = repo.choose_base(requested_base.or(config.verification.base.as_deref()))?;
+    // Resolve once: every operational read of the base uses the immutable
+    // commit, so a branch that moves mid-run cannot split the experiment across
+    // two revisions. The name is retained only for display.
+    let base_commit = repo.resolve_revision(&base)?;
     let matcher = config.test_matcher()?;
-    let changed_files = repo.changed_files(&base, &matcher)?;
+    let changed_files = repo.changed_files(&base_commit, &matcher)?;
     let changed_test_files = changed_files
         .iter()
         .filter(|f| f.is_test && !matches!(f.kind, ChangeKind::Deleted))
@@ -56,11 +81,12 @@ pub fn inspect_repository(
         .filter(|f| !f.is_test && !is_tool_config(&f.path))
         .map(|f| f.path.clone())
         .collect();
-    let inline_test_hints = repo.inline_test_hints(&base, &changed_files)?;
+    let inline_test_hints = repo.inline_test_hints(&base_commit, &changed_files)?;
 
     Ok(InspectReport {
         repo_root: repo.root().display().to_string(),
         base,
+        base_commit,
         head_commit: repo.head_commit()?,
         workspace_dirty: repo.is_dirty()?,
         changed_files,
@@ -76,7 +102,11 @@ pub fn verify_repository(
     options: VerifyOptions,
 ) -> Result<Receipt> {
     let inspect = inspect_repository(repo, config, options.requested_base.as_deref())?;
-    let base = inspect.base.clone();
+    // `base_ref` is for display and the legacy digest (whose bytes must stay
+    // stable for old receipts); `base` is the immutable commit every
+    // operational read and the strong input manifest use.
+    let base_ref = inspect.base.clone();
+    let base = inspect.base_commit.clone();
     let configured = match options.command {
         Some(command) => command,
         None => CommandSpec::from_vec(config.verification.test_command.clone())?,
@@ -119,10 +149,28 @@ pub fn verify_repository(
     let inputs_before = repo.fingerprint_inputs(&base)?;
     let integrity_findings = collect_integrity(repo, &base, &inspect, config)?;
 
+    // The strong identity of the inputs, collected once from the working tree
+    // the HEAD run will execute. Unlike the legacy digest this covers the
+    // production content that was actually verified, so two uncommitted
+    // production trees under one HEAD cannot share an identity.
+    let input_manifest = crate::digest::collect_manifest(
+        repo,
+        &base,
+        &base_ref,
+        &inspect.head_commit,
+        &command.as_vec(),
+        test_selection.as_str(),
+        config,
+        &inspect.changed_files,
+    )?;
+    let inputs_digest = Some(crate::digest::manifest_digest(&input_manifest));
+
     let timeout = config.verification.timeout_secs.map(Duration::from_secs);
     let framework = config.verification.framework()?;
     // Built once: head, control and experiment must be sandboxed identically,
-    // or the three runs would not be comparable.
+    // or the three runs would not be comparable. A configured-but-empty image is
+    // refused here rather than silently running on the host.
+    crate::runner::Sandbox::validate_config(&config.verification)?;
     let sandbox = Sandbox::from_config(&config.verification);
     // A test command that cannot start must not discard the run: the receipt
     // still carries every integrity finding, which was computed before this
@@ -321,7 +369,8 @@ pub fn verify_repository(
 
                     let patch = repo.diff_for_paths(&base, &tracked_tests, 3)?;
                     repo.apply_patch(&worktree, &patch)?;
-                    repo.copy_untracked_files(&worktree, &untracked_tests)?;
+                    let untransplanted = repo.copy_untracked_files(&worktree, &untracked_tests)?;
+                    blocked_tests.extend(untransplanted);
 
                     // Inline `#[cfg(test)]` modules live in production files, so
                     // they were not part of the patch above. Splice them in
@@ -411,7 +460,7 @@ pub fn verify_repository(
                 refused_inline_tests = refused;
                 for blocked in &blocked_tests {
                     notes.push(format!(
-                        "changed test {blocked} was not transplanted: it was renamed from a non-test path or its name is not representable as UTF-8, so a test-only transplant could not be constructed for it"
+                        "changed test {blocked} was not transplanted: it was renamed from a non-test path, its name is not representable as UTF-8, or it could not be read/copied into the base worktree, so a complete test-only transplant could not be constructed for it"
                     ));
                 }
                 let candidate_status = match result.failure_kind {
@@ -636,35 +685,12 @@ pub fn verify_repository(
     // report stale inputs the moment the toolchain changed.
     let environment = crate::environment::collect(repo, &command.as_vec());
 
-    // Signing is opt-in and happens after the digest, so the signature covers
-    // exactly what was verified. A signing failure never fails *verification*
-    // (ADR-0022): the receipt is still produced, unsigned, and the operator is
-    // told. Whether the run then exits with `signing_failure_exit_code` is a
-    // separate question, answered by the caller from `signature` being `None`
-    // while a key was configured.
-    let signing_requested = config.verification.signing_key.is_some();
-    let mut signature = None;
-    if let Some(key_path) = &config.verification.signing_key {
-        match verification_digest.as_deref() {
-            Some(digest) => {
-                let resolved = if std::path::Path::new(key_path).is_absolute() {
-                    std::path::PathBuf::from(key_path)
-                } else {
-                    repo.root().join(key_path)
-                };
-                match crate::signing::sign_digest(status.as_str(), digest, &resolved) {
-                    Ok(signed) => signature = Some(signed),
-                    Err(error) => notes.push(format!(
-                        "the receipt could not be signed with `{}`: {error:#}. The receipt is unsigned; a signature proves only that it was not edited after the run",
-                        resolved.display()
-                    )),
-                }
-            }
-            None => notes.push(
-                "signing was requested but no verification digest could be computed, so the receipt is unsigned"
-                    .to_owned(),
-            ),
-        }
+    // Signing is deliberately *after* the freshness check below: a signature
+    // computed over an earlier status would describe a different receipt than
+    // the one persisted. See the finalization block at the end of this function.
+
+    if let Some(hook) = &options.after_evidence_hook {
+        hook();
     }
 
     let after = repo.workspace_fingerprint(&base)?;
@@ -755,12 +781,13 @@ pub fn verify_repository(
         );
     }
 
-    Ok(Receipt {
+    let mut receipt = Receipt {
         schema_version: "witdiff.receipt.v1".into(),
         generated_at: Utc::now().to_rfc3339(),
         status,
         repo_root: inspect.repo_root,
-        base,
+        base: base_ref,
+        base_commit: Some(base),
         head_commit: inspect.head_commit,
         workspace_fingerprint_before: before,
         workspace_fingerprint_after: after,
@@ -780,12 +807,66 @@ pub fn verify_repository(
         spliced_inline_tests,
         refused_inline_tests,
         verification_digest,
-        signature,
+        inputs_digest,
+        input_manifest: Some(input_manifest),
+        signature: None,
+        attestation: None,
         mutation,
         coverage,
         environment,
-        signing_requested,
-    })
+        signing_requested: config.verification.signing_key.is_some(),
+    };
+
+    // Finalization: every verdict-affecting rule, including the freshness check
+    // above, has now run. Only here is the receipt final enough to sign, so a
+    // signature can never describe a status the persisted receipt does not.
+    // A signing failure never fails *verification* (ADR-0022): the receipt is
+    // still produced, unsigned, and the operator is told.
+    if let Some(key_path) = &config.verification.signing_key {
+        let resolved = if std::path::Path::new(key_path).is_absolute() {
+            std::path::PathBuf::from(key_path)
+        } else {
+            repo.root().join(key_path)
+        };
+        match receipt.verification_digest.clone() {
+            Some(digest) => {
+                match crate::signing::sign_digest(receipt.status.as_str(), &digest, &resolved) {
+                    Ok(signed) => receipt.signature = Some(signed),
+                    Err(error) => receipt.notes.push(format!(
+                        "the receipt could not be signed with `{}`: {error:#}. The receipt is unsigned; a signature proves only that it was not edited after the run",
+                        resolved.display()
+                    )),
+                }
+            }
+            None => receipt.notes.push(
+                "signing was requested but no verification digest could be computed, so the receipt is unsigned"
+                    .to_owned(),
+            ),
+        }
+        match crate::signing::attest(&receipt, &resolved) {
+            Ok(attested) => receipt.attestation = Some(attested),
+            Err(error) => receipt.notes.push(format!(
+                "the receipt could not be attested with `{}`: {error:#}. It carries only the legacy status+digest signature, if any.",
+                resolved.display()
+            )),
+        }
+    }
+
+    // The finalized document must be internally consistent before it can be
+    // persisted or gated on. A violation is a WitDiff bug, not a verdict, so it
+    // is a tool error rather than a silent pass or a behavioral failure.
+    if let Err(violations) =
+        crate::model::validate_receipt(&receipt, crate::model::ValidationMode::Fresh)
+    {
+        let detail = violations
+            .iter()
+            .map(|violation| format!("{}: {}", violation.code, violation.detail))
+            .collect::<Vec<_>>()
+            .join("; ");
+        anyhow::bail!("internal receipt invariant violated: {detail}");
+    }
+
+    Ok(receipt)
 }
 
 /// A concrete install instruction for a missing program.

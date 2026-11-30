@@ -115,6 +115,23 @@ pub struct GitRepo {
     root: PathBuf,
 }
 
+/// Whether a repository-relative path stays inside the repository.
+///
+/// Git itself does not produce `..` or absolute paths for tracked/untracked
+/// entries, but the transplant joins these strings onto a worktree path. A
+/// containment check makes the guarantee local rather than borrowed from Git's
+/// behaviour, so a hostile or corrupted path cannot write outside the worktree.
+fn is_contained_relative(relative: &str) -> bool {
+    let path = Path::new(relative);
+    !path.is_absolute()
+        && !path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir | std::path::Component::RootDir
+            )
+        })
+}
+
 /// Iterator over NUL-delimited records from a `-z` Git plumbing command.
 ///
 /// Git's `-z` output is a flat sequence of `field\0` records, not lines, so a
@@ -189,6 +206,27 @@ impl GitRepo {
 
     pub fn head_commit(&self) -> Result<String> {
         Ok(self.git_text(["rev-parse", "HEAD"])?.trim().to_owned())
+    }
+
+    /// Resolve any commit-ish to an immutable commit SHA.
+    ///
+    /// A branch or tag name is mutable: `origin/main` can point somewhere else
+    /// between the moment a verification starts and the moment it reads a file,
+    /// so a receipt that records only the name cannot say which base it used.
+    /// Every operational read of the base goes through a resolved SHA; the name
+    /// is kept only for display and for the legacy digest's compatibility.
+    pub fn resolve_revision(&self, reference: &str) -> Result<String> {
+        let commitish = format!("{reference}^{{commit}}");
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["rev-parse", "--verify", "--quiet", &commitish])
+            .output()
+            .with_context(|| format!("failed to resolve {reference} to a commit"))?;
+        if !output.status.success() {
+            bail!("base reference does not resolve to a commit: {reference}");
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
     pub fn is_dirty(&self) -> Result<bool> {
@@ -350,6 +388,88 @@ impl GitRepo {
         bail!("git show {reference}:{path} failed: {}", stderr.trim());
     }
 
+    /// Read a path's raw bytes at a revision.
+    ///
+    /// Unlike [`Self::show_file_at`], this does not decode: binary content,
+    /// non-UTF-8 paths and exact bytes are hashed as they are, so the input
+    /// manifest can represent them.
+    pub fn show_bytes_at(&self, reference: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .arg("show")
+            .arg(format!("{reference}:{path}"))
+            .output()
+            .with_context(|| format!("failed to read {path} at {reference}"))?;
+        if output.status.success() {
+            return Ok(Some(output.stdout));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("does not exist") || stderr.contains("exists on disk") {
+            return Ok(None);
+        }
+        bail!("git show {reference}:{path} failed: {}", stderr.trim());
+    }
+
+    /// Read a path's raw bytes from the working tree.
+    ///
+    /// `None` means the path is absent; a read error other than "not found" is
+    /// surfaced rather than silently dropping the input from the manifest.
+    pub fn worktree_bytes(&self, relative: &str) -> Result<Option<Vec<u8>>> {
+        match fs::read(self.root.join(relative)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error)
+                .with_context(|| format!("failed reading working-tree bytes for {relative}")),
+        }
+    }
+
+    /// The Git-style mode of a working-tree path: regular, executable, symlink.
+    ///
+    /// Returns `0` when the path is absent.
+    pub fn entry_mode(&self, relative: &str) -> Result<u32> {
+        let path = self.root.join(relative);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed reading metadata for {relative}"))
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            return Ok(0o120000);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = metadata.permissions().mode() & 0o111 != 0;
+            Ok(if executable { 0o100755 } else { 0o100644 })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(0o100644)
+        }
+    }
+
+    /// A symlink's target text, or `None` when the path is not a symlink.
+    pub fn symlink_target(&self, relative: &str) -> Result<Option<Vec<u8>>> {
+        match fs::read_link(self.root.join(relative)) {
+            Ok(target) => Ok(Some(target.to_string_lossy().into_owned().into_bytes())),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => {
+                Err(error).with_context(|| format!("failed reading symlink target for {relative}"))
+            }
+        }
+    }
+
     pub fn add_worktree(&self, path: &Path, base: &str) -> Result<()> {
         let output = Command::new("git")
             .arg("-C")
@@ -417,11 +537,26 @@ impl GitRepo {
         Ok(())
     }
 
-    pub fn copy_untracked_files(&self, worktree: &Path, files: &[String]) -> Result<()> {
+    /// Copy untracked test files into the base worktree.
+    ///
+    /// Returns the paths that could **not** be transplanted. A missing, special
+    /// or out-of-tree path is reported rather than silently skipped: a changed
+    /// test that never reached the experiment must prevent a complete proof, not
+    /// vanish. A genuine copy error is still propagated, because that is an
+    /// actionable I/O failure rather than an unsupported input.
+    pub fn copy_untracked_files(&self, worktree: &Path, files: &[String]) -> Result<Vec<String>> {
+        let mut incomplete = Vec::new();
         for relative in files {
+            if !is_contained_relative(relative) {
+                incomplete.push(relative.clone());
+                continue;
+            }
             let source = self.root.join(relative);
             let destination = worktree.join(relative);
             if !source.is_file() {
+                // Absent, a directory, a broken symlink, or a special file: none
+                // of these can be transplanted as a test file.
+                incomplete.push(relative.clone());
                 continue;
             }
             if let Some(parent) = destination.parent() {
@@ -435,7 +570,7 @@ impl GitRepo {
                 )
             })?;
         }
-        Ok(())
+        Ok(incomplete)
     }
 
     /// Write `contents` over a path inside a worktree, creating parents.
