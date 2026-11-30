@@ -243,11 +243,12 @@ quietly omitted.
       is a pre-release, and the publish job has twice been cancelled while
       queued on macOS and Windows runners. A stable `v1.0.0` should be cut only
       once a second and third release have gone through cleanly.
-- [ ] **Run one verification inside `sandbox_image` end to end.** The runner is
-      implemented and tested for container naming, removal and environment
-      allow-listing, but a full verification inside a sandbox needs an image
-      carrying a Rust toolchain and none is available locally. Until then the
-      claim is "the rewrite is correct", not "a sandboxed verification works".
+- [x] **Run one verification inside `sandbox_image` end to end.** A full
+      red/green verification (head, base control, transplant, base experiment)
+      now runs inside a pinned `alpine:3.19` container in
+      `tests/sandbox_end_to_end.rs`, with no container left behind. The fixture
+      uses a shell test command; a full verification under a *language-toolchain*
+      image is still open, because no such image is pinned locally.
 - [ ] **Signed releases.** Receipts can be signed (ADR-0022); the binaries that
       produce them are not. A signature over the artifact a user downloads is
       the missing half.
@@ -281,7 +282,10 @@ release/research readiness (F).
 - [x] trusted-policy mode: security-relevant config from the base revision,
       candidate relaxations reported, base resolving to `HEAD` refused
       (ADR-0030)
-- [ ] sandbox end-to-end with a pinned image; sandbox coverage/parsers
+- [x] sandbox end to end: a full verification runs in a pinned container with no
+      leak (`tests/sandbox_end_to_end.rs`)
+- [x] coverage runs in the sandbox when one is configured, not on the host
+- [ ] sandbox the language-parser helpers (they still run on the host)
 - [ ] independent experiment state for control vs base+tests
 - [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
 

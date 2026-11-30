@@ -701,7 +701,14 @@ pub fn verify_repository(
     // measure it must not undo a proof already established.
     let coverage = if config.verification.coverage {
         let rust_timeout = timeout.unwrap_or_else(|| Duration::from_secs(600));
-        match crate::coverage::collect(repo, &base, &command, &production_paths, rust_timeout) {
+        match crate::coverage::collect(
+            repo,
+            &base,
+            &command,
+            &production_paths,
+            rust_timeout,
+            sandbox.as_ref(),
+        ) {
             Ok(report) => Some(report),
             Err(error) => {
                 notes.push(format!(

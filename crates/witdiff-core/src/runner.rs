@@ -143,7 +143,7 @@ impl Sandbox {
 /// Not derived from the workspace path: two fixtures can share a temporary
 /// directory, and a colliding name would let one run remove the other's
 /// container.
-fn container_name() -> String {
+pub fn container_name() -> String {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("witdiff-{}-{sequence}", std::process::id())
@@ -154,7 +154,7 @@ fn container_name() -> String {
 /// Best-effort: a `docker` that is absent or refusing to run means the sandbox
 /// was never usable, and failing to clean up must not turn a timeout into a
 /// tool error.
-fn remove_container(name: &str) {
+pub fn remove_container(name: &str) {
     if name.is_empty() {
         return;
     }

@@ -32,7 +32,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::git::GitRepo;
-use crate::runner::CommandSpec;
+use crate::runner::{container_name, remove_container, CommandSpec, Sandbox};
 
 /// Coverage of the lines this change added, per file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +141,7 @@ pub fn collect(
     test_command: &CommandSpec,
     production_paths: &[String],
     timeout: std::time::Duration,
+    sandbox: Option<&Sandbox>,
 ) -> Result<CoverageReport> {
     if production_paths.is_empty() {
         bail!(
@@ -149,7 +150,7 @@ pub fn collect(
         );
     }
 
-    let profile = coverage_json(repo.root(), test_command, timeout)?;
+    let profile = coverage_json(repo.root(), test_command, timeout, sandbox)?;
 
     // Parse before touching git, so a malformed profile is reported as such
     // rather than as a missing diff. Relativized here, because llvm-cov names
@@ -204,6 +205,7 @@ fn coverage_json(
     root: &Path,
     test_command: &CommandSpec,
     timeout: std::time::Duration,
+    sandbox: Option<&Sandbox>,
 ) -> Result<String> {
     // Compared by file name: a project's configured command may name cargo by
     // an absolute path (the test fixtures pass `$CARGO`, and a wrapper script
@@ -222,11 +224,6 @@ fn coverage_json(
         );
     }
 
-    let profile =
-        std::env::temp_dir().join(format!("witdiff-coverage-{}.json", std::process::id()));
-    let file = std::fs::File::create(&profile)
-        .with_context(|| format!("failed creating {}", profile.display()))?;
-
     // Cargo-level flags only. Everything after `--` belongs to the test binary
     // and is not understood by `cargo llvm-cov`, which already knows how to run
     // the suite itself.
@@ -238,17 +235,30 @@ fn coverage_json(
         .cloned()
         .collect();
 
-    let mut child = Command::new("cargo")
-        .arg("llvm-cov")
-        .arg("--json")
-        .args(&forwarded)
+    // The profile is written inside the workspace so a sandboxed run can write
+    // it through the same mount the test command uses; a host temp path would
+    // not exist inside the container.
+    let target_dir = root.join("target");
+    std::fs::create_dir_all(&target_dir)
+        .with_context(|| format!("failed creating {}", target_dir.display()))?;
+    let profile = target_dir.join(format!("witdiff-coverage-{}.json", std::process::id()));
+    let file = std::fs::File::create(&profile)
+        .with_context(|| format!("failed creating {}", profile.display()))?;
+
+    let (spec, container) = coverage_command(root, &forwarded, sandbox);
+    let mut child = Command::new(&spec.program)
+        .args(&spec.args)
         .current_dir(root)
         .stdout(Stdio::from(file))
         .stderr(Stdio::piped())
         .spawn()
-        .context(
-            "failed to run `cargo llvm-cov`; install it with `cargo install cargo-llvm-cov`",
-        )?;
+        .with_context(|| {
+            if container.is_some() {
+                "failed to run `cargo llvm-cov` in the sandbox; the image must carry cargo and cargo-llvm-cov"
+            } else {
+                "failed to run `cargo llvm-cov`; install it with `cargo install cargo-llvm-cov`"
+            }
+        })?;
 
     let started = std::time::Instant::now();
     let status = loop {
@@ -257,6 +267,8 @@ fn coverage_json(
             Ok(None) => {
                 if started.elapsed() > timeout {
                     let _ = child.kill();
+                    // Killing the docker client does not stop the container.
+                    remove_container(container.as_deref().unwrap_or(""));
                     bail!(
                         "coverage run exceeded the {}s deadline and was killed",
                         timeout.as_secs()
@@ -286,6 +298,32 @@ fn coverage_json(
         bail!("`cargo llvm-cov` produced no output");
     }
     Ok(text)
+}
+
+/// Build the `cargo llvm-cov` invocation, wrapped in the sandbox when one is
+/// configured.
+///
+/// Split out so the command shape is testable without Docker: a sandboxed
+/// coverage run must become a container run, or coverage would execute the
+/// candidate's build scripts on the host.
+fn coverage_command(
+    root: &Path,
+    forwarded: &[String],
+    sandbox: Option<&Sandbox>,
+) -> (CommandSpec, Option<String>) {
+    let mut args = vec!["llvm-cov".to_owned(), "--json".to_owned()];
+    args.extend(forwarded.iter().cloned());
+    let spec = CommandSpec {
+        program: "cargo".to_owned(),
+        args,
+    };
+    match sandbox {
+        Some(sandbox) => {
+            let name = container_name();
+            (sandbox.wrap(&spec, root, &name), Some(name))
+        }
+        None => (spec, None),
+    }
 }
 
 /// The executed lines llvm-cov observed, keyed by repository-relative path.
@@ -355,6 +393,37 @@ pub fn relativize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_command_is_sandboxed_when_configured() {
+        let root = Path::new("/workspace/project");
+
+        let (plain, container) = coverage_command(root, &[], None);
+        assert_eq!(plain.program, "cargo");
+        assert!(container.is_none());
+
+        let sandbox = Sandbox {
+            image: "alpine:3.19".to_owned(),
+            env: Vec::new(),
+            network: false,
+        };
+        let (wrapped, name) =
+            coverage_command(root, &["--all-features".to_owned()], Some(&sandbox));
+        assert_eq!(
+            wrapped.program, "docker",
+            "coverage must not run on the host"
+        );
+        assert!(name.is_some(), "a container name is needed for cleanup");
+        assert!(wrapped.args.iter().any(|argument| argument == "llvm-cov"));
+        assert!(wrapped
+            .args
+            .iter()
+            .any(|argument| argument == "--all-features"));
+        assert!(wrapped
+            .args
+            .iter()
+            .any(|argument| argument == "alpine:3.19"));
+    }
 
     fn patch(text: &str) -> String {
         text.to_owned()

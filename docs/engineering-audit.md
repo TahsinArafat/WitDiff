@@ -100,9 +100,20 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - The input manifest is content-bound but not externally anchored; a local
   attacker who can rewrite receipt, chain and key material is out of scope, as
   documented in `docs/threat-model.md`.
-- Sandbox remains opt-in and Docker-based; this pass makes misconfiguration
-  fail closed but does not establish a tested container security boundary.
+- Sandbox is opt-in and Docker-based. A full verification now runs end to end in
+  a pinned container (`tests/sandbox_end_to_end.rs`) and coverage is sandboxed,
+  but the language-parser helpers still run on the host, and containers are not
+  a proof of safety for arbitrary hostile code.
 - Legacy receipts carry only the legacy status+digest signature; the stronger
   guarantee requires the v2 attestation and is reported as such.
-- Configuration and policy are still candidate-controlled until trusted-policy
-  mode ships (Milestone B).
+- Configuration is candidate-controlled by default; `--trusted-policy`
+  (ADR-0030) derives security settings from the base revision and is opt-in.
+
+## 6. Milestone B progress
+
+- [x] trusted-policy mode (ADR-0030), with candidate relaxation reporting
+- [x] full verification inside a pinned sandbox image, no container leak
+- [x] coverage runs inside the sandbox when configured
+- [ ] sandbox the language-parser helpers
+- [ ] independent experiment state for control vs base+tests
+- [ ] Git/filesystem boundary edge cases (deletions, renames, submodules)
