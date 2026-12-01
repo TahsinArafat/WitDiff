@@ -4,3 +4,7 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+# Local agent tooling and scratch scripts, not part of the project.
+/.claude/
+/.sleepycode/
