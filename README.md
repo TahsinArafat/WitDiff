@@ -232,6 +232,17 @@ witdiff verify --base origin/main        # run the proof
 
 `--base` should be the branch you are merging into.
 
+Two more commands answer questions the receipt alone does not:
+
+```bash
+witdiff inspect --base origin/main       # which files count as tests, and why
+witdiff receipt                          # re-read the last verdict without re-running
+witdiff doctor                           # is the toolchain usable, and was it configured?
+```
+
+`inspect` is the one to reach for when a change reports `no_changed_tests` and
+you expected a proof: it shows how each path was classified.
+
 ```text
 WitDiff verification
   status           : verified

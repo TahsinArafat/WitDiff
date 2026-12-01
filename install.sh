@@ -2,7 +2,7 @@
 # Install or remove the witdiff binary.
 #
 #   ./install.sh                 # install the latest, into ~/.local/bin
-#   ./install.sh --version v1.0.0-alpha.1
+#   ./install.sh --version v1.0.0
 #   ./install.sh --to /usr/local/bin
 #   ./install.sh --uninstall
 #
