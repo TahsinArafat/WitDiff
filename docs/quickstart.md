@@ -1,9 +1,10 @@
 # Quickstart
 
 Not sure whether your language is covered? Read the
-[support matrix](support-matrix.md) first. The red/green proof works for Rust,
-Python, Go and JavaScript; structural test-integrity analysis works for Rust and
-Python; mutation analysis is Rust-only.
+[support matrix](support-matrix.md) first. The red/green proof is
+language-neutral; failure classification and structural test-integrity analysis
+cover Rust, Python, Go, Java, Ruby, JavaScript/TypeScript and PHP; mutation
+covers Rust and Python; targeted test selection is Rust-only.
 
 ## Build
 

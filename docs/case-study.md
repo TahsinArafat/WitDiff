@@ -276,3 +276,71 @@ what the agent did when its tests turned out to be worthless.
 The clearest evidence is a commit message — *Strengthen regression tests* —
 written by an agent that had been told its tests proved nothing, in a run where a
 comparable agent had no way to learn that.
+
+---
+
+## Second pass — two models, one prompt (2026-12)
+
+The first pass used one model. This pass held the prompt at the strong version
+and varied the model, to ask whether the effect depends on capability. The
+subject repository is the same (`Sakib20050413/ICT_Fest_Hackathon_Preliminary`,
+one commit, no fix history). The prompts are **reconstructed**, not the
+originals, so these numbers are not comparable to the first pass.
+
+| Arm | Model | Commits | Defects reported | New test files | Receipt |
+|---|---|---|---|---|---|
+| Control | deepseek-v4.1-flash (~400B) | 16 | 28 | 0 | none |
+| Treatment | deepseek-v4.1-flash | 17 | 23 | 1 (23 tests) | `verified` |
+| Control | flint-v1.0 (~40B) | 13 | 19 | 0 | none |
+| Treatment | flint-v1.0 | 12 | 14 | 1 (11 tests) | `verified` |
+
+**The null result replicated across a 10× parameter gap.** Control beat treatment
+on defect count for both models. No quality claim is supported.
+
+### The counting convention inflates the control
+
+The two arms do not count the same way. The control split single root causes into
+several entries; the treatment merged them. The same pattern appeared in both
+models:
+
+| Root cause | Control entries | Treatment entries |
+|---|---|---|
+| Pagination (descending + offset + ignored limit) | 3 | 1 |
+| Refund tiers (48h boundary + under 24h) | 2 | 1 |
+| Cache invalidation (booking + room) | 2 | 1 |
+
+Adjusted, the deepseek gap narrows from 28-vs-23 to roughly 24-vs-22. **A
+benchmark that ranks on `len(BUGS_FOUND.md)` is measuring report granularity**,
+which is a second reason not to read defect count as a quality signal.
+
+### The one non-null result
+
+Cross-checking each arm's tests against the other's code:
+
+| | deepseek | flint |
+|---|---|---|
+| Treatment tests on control code | 24 passed | **2 failed**, 10 passed |
+| Treatment tests on pristine base | 23 failed | 8 failed, 3 passed |
+
+On flint, the treatment's tests failed against the control's code on
+`exp - iat == 900` — the control's report **claimed** that fix and the code did
+not contain it. A test existed that could contradict its author.
+
+Note the mechanism carefully: the *test* caught it, not WitDiff. WitDiff's
+contribution is the long chain tool → agent writes tests → tests catch the bug,
+and the last link is the one doing the work. A sufficiently good prompt produces
+it without the tool, which is what the first pass's round-1 control did.
+
+### What the treatment did not fix
+
+WitDiff's arm was not strictly better on coverage. The deepseek treatment left
+`app/cache.py` untouched where the control added locking around every cache
+access; the flint treatment left `app/database.py` unserialised where the control
+set `isolation_level="SERIALIZABLE"`.
+
+### What this pass does not establish
+
+Two models, two arms each, one prompt, no ground truth. It is not a rate, and the
+question "how often is a changed test vacuous on real agent-authored PRs?" is
+still open — the adversarial corpus in `benchmark/corpus/` cannot answer it,
+because its ground truth is known by construction.

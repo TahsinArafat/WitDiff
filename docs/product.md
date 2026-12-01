@@ -4,6 +4,8 @@
 
 WitDiff is a local-first, agent-neutral verification engine that produces executable evidence for code changes, beginning with regression-test credibility.
 
+It is a **refusal engine**. Its output is either a proof that a changed test distinguishes two revisions, or a stated reason why no such proof exists. It does not find defects, does not improve code, and does not claim to make an agent better at either; the controlled comparison is recorded in `case-study.md` and its headline is null. What it offers is narrower and more useful than a quality claim: it will not round an unverified change up to a verified one, and the refusal is checkable rather than a matter of opinion.
+
 ## User problem
 
 Coding agents frequently produce code and tests in the same patch. A green test suite on the final patch does not establish that the new test detects the original defect. The test may already pass before the fix, may have been weakened, or may belong to an older workspace state.

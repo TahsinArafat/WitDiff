@@ -10,7 +10,9 @@ Structural analyzers share one rule engine, `witdiff_core::testshape`. Add a lan
 
 ## Mission
 
-WitDiff is **deterministic verification infrastructure for AI-written code**. The product must independently establish evidence; it must not ask an LLM whether its own work is correct.
+WitDiff is **deterministic verification infrastructure**: it produces a proof that a changed test distinguishes two revisions, or a stated reason why it cannot. The product must independently establish evidence; it must not ask an LLM whether its own work is correct.
+
+It is a refusal engine, not a quality claim. It does not find bugs and does not make an agent better; `docs/case-study.md` records a controlled comparison whose headline is null. Do not describe it as improving agent output — the defensible claim is that it will not certify what it cannot prove.
 
 The core v0.1 invariant is:
 

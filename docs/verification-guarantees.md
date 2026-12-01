@@ -3,6 +3,10 @@
 This page states exactly what each mechanism establishes, so a reader does not
 have to infer a guarantee from a field name.
 
+WitDiff establishes that a changed test distinguishes two revisions. It does not
+establish that the change is correct, and it does not find defects — the table
+below is the whole claim, per status.
+
 ## What a status means
 
 | status | established | not established |

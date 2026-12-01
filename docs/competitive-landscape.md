@@ -16,7 +16,9 @@ Claude Code, Codex, Pi, OpenCode, Cursor and other coding agents already own cod
 
 ## Differentiation target
 
-WitDiff should converge on a broader, vendor-neutral concept of **executable proof receipts for AI-written code**, combining:
+WitDiff's defensible position is **executable proof receipts**: a deterministic record that a changed test distinguishes two revisions, or a stated reason why it does not. That is narrower and more durable than "better verification for AI-written code", and it is the claim the evidence supports — see `case-study.md`, whose headline is null on defect count.
+
+The components:
 
 1. controlled base/head experiments;
 2. test-integrity checks;
@@ -25,4 +27,4 @@ WitDiff should converge on a broader, vendor-neutral concept of **executable pro
 5. later cross-language adapters;
 6. stable machine-readable receipts that any agent can consume.
 
-Do not claim “no competitors.” Compete by making evidence semantics stronger, conservative, cross-language, local-first, and easy for every coding agent to invoke.
+Do not claim “no competitors.” Compete by making evidence semantics stronger, conservative, cross-language, local-first, and easy for every coding agent to invoke. Do not compete on quality claims about the code under review: WitDiff does not establish those, and `verification-guarantees.md` says so per status.

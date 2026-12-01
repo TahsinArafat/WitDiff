@@ -1,10 +1,11 @@
 # WitDiff
 
-**Deterministic verification for AI-written code.**
+**It will not call a change verified unless a test proves it.**
 
 A coding agent can say "tests pass" when the new test would have passed before
 the fix, when it quietly weakened an assertion, or when the run happened before
-the final edit. WitDiff makes those claims independently checkable.
+the final edit. WitDiff runs the experiment that distinguishes those cases, and
+refuses to issue a verdict when it cannot.
 
 It runs one experiment: **transplant the changed tests onto the base revision
 and require them to fail there and pass here.** A test that passes on both
@@ -25,6 +26,14 @@ revisions proves nothing, however confident anyone is.
 
 No LLM is asked whether the work is correct. The evidence is exit codes, test
 output, diffs and hashes.
+
+**What WitDiff does not do.** It does not find bugs, does not improve code, and
+does not make an agent better at either. A controlled comparison across two
+models found no increase in defects found; what differed was that the WitDiff arm
+produced tests and a checkable receipt where the control produced neither. See
+[the case study](docs/case-study.md) — its headline is a null result, and that is
+the honest one. What WitDiff offers is narrower and more useful than a quality
+claim: it is a refusal to round up.
 
 **Quick start** — [install](#install), then `witdiff init && witdiff verify
 --base origin/main` ([use](#use)). **Trying it out?** [`./demo/run.sh`](#see-it-work)
