@@ -221,16 +221,29 @@ Three capabilities are Rust-only. Each is a real reduction in value for a
 non-Rust project, and each is documented in `docs/support-matrix.md` rather than
 quietly omitted.
 
-- [ ] **Targeted test invocation outside Rust.** Cargo's `--test <target>` is
-      implemented (ADR-0008); every other framework runs the full suite and the
-      receipt says `full_suite`. Narrowing must be provably equivalent to what
-      the framework would otherwise run, or it must refuse. ADR-0008 is the
-      precedent: the mechanism exists, and refusing is a correct answer.
-- [ ] **Mutation outside Rust.** The operators are defined over Rust syntax
-      (ADR-0011). Other languages get red/green proof and structural analysis
-      but no mutation signal, which is the strongest evidence WitDiff produces.
-- [ ] **Mock substitution around changed behaviour**, the last item from the
-      original integrity list.
+- [x] **Targeted test invocation outside Rust.** Only cargo has a narrowing
+      strategy, and the refusal for every other framework is now a stated
+      property of the framework rather than an accident of the command's name
+      (ADR-0032): the receipt runs the full suite, says `full_suite`, and names
+      the framework instead of complaining that the command is not cargo.
+      Narrowing pytest to `tests/test_x.py::test_y` is still not provably
+      equivalent to `pytest -q` — collection errors, `conftest.py` side effects
+      and session-scoped fixtures run in one and not the other — so refusing
+      remains the correct answer, and the corpus pins it with
+      `targeted-selection-refuses`.
+- [x] **Mutation outside Rust.** Python generates mutants through the project's
+      own interpreter and an embedded `ast` script; the shared side still owns
+      "production code only", the bounds and the classification (ADR-0033). All
+      six operators are verified against real Python, and a framework with no
+      collector says mutation is unavailable rather than implying the tests
+      constrain nothing. Go, Java, Ruby, JavaScript and PHP collectors are now
+      feature scope rather than a Rust-only gap.
+- [x] **Mock substitution around changed behaviour**, the last item from the
+      original integrity list. A newly introduced assertion whose subject is a
+      call on a name the test bound to a test double reports
+      `mock_substitution` (ADR-0031). The decision is shared with the Rust
+      analyzer, and a double used as a *dependency* is explicitly not
+      substitution — the corpus pins both directions.
 
 ## M9 — trust and distribution
 
@@ -238,7 +251,10 @@ quietly omitted.
       "how often does this catch a vacuous test?" has an honest answer only with
       a corpus. No number has been published, and none should be invented —
       a fabricated figure would be exactly the unfalsifiable claim this project
-      refuses elsewhere.
+      refuses elsewhere. The **adversarial** corpus (`benchmark/corpus/`,
+      `docs/benchmark.md`) is shipped and is *not* this: its ground truth is
+      known by construction, which makes it a regression suite rather than a
+      sample.
 - [ ] **Exercise the release pipeline with a stable tag.** Every release so far
       is a pre-release, and the publish job has twice been cancelled while
       queued on macOS and Windows runners. A stable `v1.0.0` should be cut only
@@ -248,13 +264,26 @@ quietly omitted.
       now runs inside a pinned `alpine:3.19` container in
       `tests/sandbox_end_to_end.rs`, with no container left behind. The fixture
       uses a shell test command; a full verification under a *language-toolchain*
-      image is still open, because no such image is pinned locally.
-- [ ] **Signed releases.** Receipts can be signed (ADR-0022); the binaries that
-      produce them are not. A signature over the artifact a user downloads is
-      the missing half.
-- [ ] **PHP in CI.** Three end-to-end tests skip without `WITDIFF_PHPUNIT_VENDOR`
-      set, and CI has no PHP step, so the PHP path is exercised locally rather
-      than on every change.
+      image is still open, because no such image is pinned locally. A CI job
+      (`.github/workflows/ci.yml`, `sandbox`) pulls the image explicitly and
+      runs it, because the test treats a missing image as "skip".
+- [x] **Signed releases.** Stable releases publish `SHA256SUMS.asc`, a detached
+      GPG signature over the checksums, with the public key committed at
+      `docs/keys/release.asc`. The private key is a repository secret, never
+      created or stored by the workflow — the same rule receipts follow
+      (ADR-0022). A stable tag is **refused** when no key is configured, and a
+      prerelease publishes unsigned with a warning, because an unsigned `v1.0.0`
+      is the specific thing this item exists to prevent. The job verifies its own
+      signature when the public key is present. See `docs/keys/README.md`.
+- [x] **PHP in CI.** A dedicated `php` job installs PHP 8.3 and a real PHPUnit
+      10.5, then runs both the structural tests and the end-to-end proof. It
+      runs `php_analysis` **without** `--ignored` — those tests are plain
+      `#[test]`, so the flag selected nothing and the step reported
+      `0 passed`, a green run that exercised nothing.
+
+CI additionally runs the suite on macOS and Windows (`cross-platform`), which
+is what turns "the tests are portable" from an assumption into a check. The
+`--ignored` suite stays on Linux, where every language toolchain is installed.
 
 ## Trust foundations (Milestone A) — done
 
@@ -276,6 +305,10 @@ isolation (B), structured test evidence / zero-test detection / bounded output
 and process-tree cleanup (C), the adversarial benchmark and CI matrix (D),
 non-Rust selection/mutation, mock detection, Codex and MCP hardening (E), and
 release/research readiness (F).
+
+Milestone D is closed: the adversarial corpus and its runner
+(`benchmark/corpus/`, `docs/benchmark.md`) and the CI matrix — a PHP job, a
+sandbox job, and macOS/Windows test jobs (audit D-9, D-10).
 
 ## Trusted execution (Milestone B) — in progress
 

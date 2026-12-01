@@ -125,9 +125,14 @@ Status: mostly done in 1.0. Shipped as `witdiff_core::rustanalysis`, producing
 `raise` or `flunk` inside a conditional fails the test without an assertion
 macro, so deleting one is invisible to the assertion rules.
 
-Still open from the original list:
-
-- mock substitution around changed behavior.
+Nothing is left open from the original list. Mock substitution around changed
+behavior closed in ADR-0031: a newly introduced assertion whose subject is a call
+on a name the test bound to a test double reports `mock_substitution`. The
+decision lives in one place (`testshape::double_subject_root`) so the Rust
+analyzer — which has its own rule set — cannot drift from the languages using
+`testshape`. A double used as a *dependency* is not substitution, and the corpus
+pins that with `dependency-mock-is-fine`, so a widening fails the benchmark
+rather than a reviewer's reading of it.
 
 Simple bindings are resolved, so a rebound subject is no longer reported as a
 removal. Resolution is narrow by design: reassignment, destructuring and

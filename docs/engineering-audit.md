@@ -63,6 +63,14 @@ it appears to authenticate.*
 | D-11 | P1 | `coverage`, language parsers | Coverage and parser helpers execute on the host, not in the sandbox | B |
 | D-12 | P2 | `mutation` | Mutation is Rust-only | E |
 
+### Fixed in the Milestone D pass
+
+| ID | Sev | Module / function | Violated invariant | Reproduction | Fix | Regression test |
+| --- | --- | --- | --- | --- | --- | --- |
+| D-10 | P1 | — | A verdict an agent cannot check is a verdict it cannot trust | No executable answer to "does WitDiff reach the verdict a change deserves?" | Adversarial corpus, `benchmark/corpus/`, data-driven with ground-truth verdicts; a case that cannot run is `skipped`, never `passed`; a miss fails | `adversarial_benchmark::corpus_cases_reach_their_ground_truth` (12 cases) |
+| D-9 | P1 | `.github/workflows/ci.yml` | A green run that exercised nothing is not evidence | `php_analysis` is plain `#[test]`; `--ignored` selected 0 tests and the step reported `0 passed` | Dedicated `php` job (PHP 8.3 + real PHPUnit 10.5) running `php_analysis` without `--ignored`; `sandbox` job pulling `alpine:3.19`; `cross-platform` matrix on macOS and Windows | CI job definitions; PHP job verified locally (22 tests) |
+| — | P1 | `rustanalysis::weakening_findings` | A finding must describe one edit | `assert_eq!(x, 5)` → `assert!(x != 6)` reported both `weakened_assertion` and `removed_assertion`; a policy waiving only the former still had its gate blocked | Both passes work from one pairing: the weakening pass returns the base assertions it consumed as rewrites, and the removal pass skips those | `rustanalysis::tests::{a_weakened_assertion_is_not_also_reported_as_removed, an_unrelated_predicate_does_not_excuse_a_removed_assertion}` |
+
 ## 3. Invariant table (receipt consistency)
 
 | status | required | forbidden |
@@ -127,3 +135,47 @@ New regression tests: `manifest_digest.rs` (10), `attestation.rs` (3),
 - [x] process-group cleanup on timeout
 - [x] structured reports (JUnit, pytest, Jest/Vitest, Go, libtest, RSpec)
 - [x] symmetric flake mode with attempt-level evidence
+
+## 8. Milestone D progress
+
+- [x] adversarial benchmark corpus with ground-truth verdicts
+      (`benchmark/corpus/`, `docs/benchmark.md`), 17 cases across Rust and
+      Python, run in CI on Linux, macOS and Windows
+- [x] CI matrix: a PHP job, a sandbox job, and macOS/Windows test jobs
+- [x] one defect found and fixed by the corpus (duplicate
+      `weakened_assertion` / `removed_assertion`)
+
+### Milestone D/E additions, and what was measured
+
+- `mock_substitution` (ADR-0031) — the last PG-201 integrity rule, in the shared
+  engine, with the decision shared so the Rust analyzer cannot drift.
+- `unnarrowable_reason` (ADR-0032) — a narrowing refusal names the framework
+  that has no strategy rather than calling the command "not a cargo invocation".
+- Python mutation (ADR-0033) — the operators run through the project's own
+  interpreter; the shared side still owns "production code only".
+
+Everything below was executed locally on macOS before release, not inferred:
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | pass |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | pass |
+| `cargo test --workspace --all-features` | **545 passed, 0 failed** |
+| `cargo test --workspace --all-features -- --ignored --test-threads=1` | **140 passed, 0 failed** |
+| Adversarial benchmark corpus | **17/17**, 0 skipped |
+| PHP job commands (`php_analysis`, `verify_languages_end_to_end php`) | 22 passed, 2 passed |
+| `sandbox` job commands (real Docker, `alpine:3.19`) | 1 passed, no skip message, no container leak |
+| Release signing, workflow step run verbatim with a real Ed25519 key | signs, self-verifies, and a fresh-keyring user verifies; a tampered `SHA256SUMS` fails |
+| Release signing, no key: stable tag / prerelease | refuses (exit 1) / warns and publishes unsigned |
+| Every workflow file parses | pass |
+
+Still not verified, stated rather than implied:
+
+- The `windows-latest` leg of `cross-platform` could not be executed locally.
+  The macOS leg's commands (clippy, `cargo test`, the benchmark corpus) were run
+  on this machine.
+- The adversarial corpus is not a sample of real agent-generated pull requests,
+  so it yields no detection rate. See `docs/benchmark.md`.
+- `docs/keys/release.asc` is supplied by the operator. Until it is committed, the
+  release job warns that it cannot verify its own signature — verified as a
+  working branch, not as the shipping configuration.

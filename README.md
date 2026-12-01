@@ -39,6 +39,18 @@ the release's `SHA256SUMS`**, and installs to `~/.local/bin`. If the checksum
 does not match, nothing is installed. It never uses `sudo`; an unwritable
 destination is reported, not escalated.
 
+The installer checks the checksum but not a signature, because it has no key to
+trust. Stable releases also publish `SHA256SUMS.asc`, a detached GPG signature
+over the checksums, which you can verify yourself:
+
+```bash
+gpg --import docs/keys/release.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS
+```
+
+See `docs/keys/README.md` for the full sequence, and for why a checksum alone
+does not authenticate who published the archive.
+
 <details>
 <summary>Options, other platforms, and manual install</summary>
 

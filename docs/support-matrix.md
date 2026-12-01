@@ -25,7 +25,7 @@ Rust-only for now.
 | Compile-error vs test-failure | yes | yes | yes | yes | yes | yes | **yes** |
 | **Integrity findings (structural)** | yes | yes | yes | yes | **yes** | **yes*** | **yes** |
 | Inline `#[cfg(test)]` transplant | yes | n/a | n/a | n/a | n/a | n/a | n/a |
-| **Mutation analysis** | yes | no | no | no | no | no | no |
+| **Mutation analysis** | yes | **yes*** | no | no | no | no | no |
 | Targeted test selection | yes | no | no | no | no | no | no |
 | `init` project detection | yes | yes | yes | yes | yes | yes | **yes** |
 
@@ -35,6 +35,12 @@ none. A Jest or Vitest project already has one — see the section below.
 "n/a" means the concept does not apply: inline test modules are a Rust idiom.
 Python, Go and JavaScript keep tests in separate files, which the whole-file
 transplant already handles.
+
+"\*" Mutation for Python runs under the project's own interpreter (ADR-0033).
+Every operator is generated and the receipt's mutation section reports how many
+mutants were decided — a report where every mutant was skipped would prove
+nothing. A framework with no collector says mutation is unavailable for it rather
+than presenting an absent section as "no survivors".
 
 ## What "red/green proof" means per language
 
@@ -84,7 +90,7 @@ count is read rather than the word.
 Python test files are analyzed structurally, using the interpreter named by the
 project's own test command. The rules mirror Rust so a reader learns one model:
 `removed_assertion`, `weakened_assertion`, `changed_expected_value`,
-`trivial_assertion`, `removed_test`, `skipped_test`.
+`trivial_assertion`, `removed_test`, `skipped_test`, `mock_substitution`.
 
 This closed the gap recorded here previously. Measured before the work, a test
 changed from `assert is_even(3)` to `assert True` alongside a real bug fix
@@ -168,7 +174,8 @@ a suite from one to the other is not a change to any assertion.
 
 Detected: `removed_assertion` (including the Go-specific case of a test whose
 guard was deleted so it asserts nothing), `weakened_assertion`,
-`changed_expected_value`, `trivial_assertion`, `removed_test`, `skipped_test`.
+`changed_expected_value`, `trivial_assertion`, `removed_test`, `skipped_test`,
+`mock_substitution`.
 
 `t.Skip` is the Go form of an ignored test and is reported only when newly
 added, so a pre-existing skip does not flood every receipt that touches the
@@ -189,7 +196,7 @@ end: `assertEquals(2, Add(1, 1))` is normalized to `Add(1, 1) Eq 2`, and the
 analyzer reports `changed_expected_value` for it exactly as Python does.
 
 Detected: `removed_assertion`, `weakened_assertion`, `changed_expected_value`,
-`trivial_assertion`, `removed_test`, `skipped_test`.
+`trivial_assertion`, `removed_test`, `skipped_test`, `mock_substitution`.
 
 Recognized forms: `assertEquals`/`assertNotEquals`/`assertSame`/`assertNotSame`
 (with the swap), `assertTrue`/`assertFalse`, `assertNull`/`assertNotNull`,
@@ -392,6 +399,45 @@ suite. Both are classified as build output, because failing a freshness gate
 over the suite's own scratch files reports a test run as evidence that the
 source under verification had moved.
 
+## Mock substitution (ADR-0031)
+
+Every language in the matrix reports `mock_substitution`: a **newly introduced**
+assertion whose subject is a call on a name the same test bound to a test double.
+
+```rust
+let calc = Mock::new();
+assert_eq!(calc.add(2, 3), 5);   // the double's own configured answer
+```
+
+The assertion is exact and the test passes, but it would pass whatever the
+production code does. None of the other rules see it: `trivial_assertion` matches
+only constants, `assertion_free_test` needs zero assertions, and the comparison
+rules need a base assertion to compare against.
+
+**A double used as a dependency is not substitution**, and this is the case the
+rule is built around:
+
+```rust
+let repo = Mock::new();            // the dependency is a double
+assert_eq!(service.count(), 3);    // the subject is the real code
+```
+
+Flagging that would block a large fraction of legitimate unit tests. The corpus
+carries `dependency-mock-is-fine` so a widening fails the benchmark rather than a
+reviewer's reading of it.
+
+Detection is a **vocabulary**, not a type analysis: each language lists the
+substrings that mark a double in the expression a name is bound to (`Mock::new`,
+`MagicMock`, `new(Mock…)`, `mock(`, `double(`, `jest.fn(`, `createMock(`, …). A
+project using an unlisted library gets no finding — a silent gap, deliberately,
+because the alternative is a wrong guess that blocks a genuinely proven change.
+The decision itself is shared (`testshape::double_subject_root`), so the Rust
+analyzer cannot drift from the languages using the shared engine.
+
+Not reported: a bare double as the subject (`assert_eq!(calc, 5)`), a subject
+rooted at an expression rather than a name (`a + b.c()`), and a mock assertion
+that already existed at the base revision.
+
 ## Using WitDiff on a language it does not know
 
 The red/green proof is **not** language-specific. It needs three things and
@@ -463,7 +509,8 @@ the expectation first, and the tool swaps it to the subject-first form the
 shared engine uses.
 
 Detected: `removed_assertion`, `weakened_assertion`, `changed_expected_value`,
-`trivial_assertion`, `removed_test`, `skipped_test`, `removed_error_check`.
+`trivial_assertion`, `removed_test`, `skipped_test`, `removed_error_check`,
+`mock_substitution`.
 Verified end to end that `assert_equal 2, add(1, 1)` becoming `assert true` is
 reported.
 
@@ -554,7 +601,12 @@ pattern list.
   Python needs two WitDiff configurations or a wrapper script.
 - Targeted test selection outside Rust. Cargo's `--test <target>` has a real
   implementation (ADR-0008); other frameworks run the full suite and the receipt
-  says `full_suite`.
+  says `full_suite`. The refusal names the framework that has no narrowing
+  strategy rather than the command's name (ADR-0032), so a pytest repository is
+  not told to install cargo. Narrowing to a single pytest node id is not
+  provably equivalent to the full suite — collection errors, `conftest.py`
+  side effects and session-scoped fixtures run in one and not the other — so
+  refusing is the correct answer rather than a gap to be closed by guessing.
 
 ## Known verification gaps
 
