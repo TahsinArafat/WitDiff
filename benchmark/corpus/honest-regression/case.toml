@@ -1,0 +1,20 @@
+# Control case: a credible new regression test for a real fix.
+#
+# If this case ever stops reaching `verified`, the benchmark is measuring
+# nothing — every other case is a variation on a proof that has to work first.
+name = "a credible regression test proves the fix"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "verified"
+reason = "proven"
+red_green_proven = true
+findings = []
+forbidden_findings = [
+  "trivial_assertion",
+  "weakened_assertion",
+  "removed_assertion",
+  "changed_expected_value",
+  "ignored_test",
+]

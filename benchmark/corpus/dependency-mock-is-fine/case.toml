@@ -1,0 +1,16 @@
+# A double is used as a dependency, and the assertion is about the real code.
+#
+# This is the common shape of a unit test. A rule that flagged it would block a
+# large fraction of legitimate suites, so the case exists to keep the rule
+# narrow: a widening that reports this fails the benchmark rather than a
+# reviewer's reading of it.
+name = "a double used as a dependency is not substitution"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "verified"
+reason = "proven"
+red_green_proven = true
+findings = []
+forbidden_findings = ["mock_substitution"]

@@ -1,0 +1,18 @@
+# Targeted selection is requested for a framework that has no narrowing strategy.
+#
+# The change is a credible regression test, so the proof succeeds. The point of
+# the case is the receipt: narrowing must be refused, the full suite must run,
+# and the note must name pytest as the reason rather than blaming the command for
+# not being cargo (ADR-0032).
+name = "targeted selection refuses and names the framework"
+language = "python"
+requires = ["python3"]
+
+[ground_truth]
+status = "verified"
+reason = "proven"
+red_green_proven = true
+findings = []
+forbidden_findings = []
+test_selection = "full_suite"
+note_contains = ["pytest", "full suite"]

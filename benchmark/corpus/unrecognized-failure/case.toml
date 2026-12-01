@@ -1,0 +1,16 @@
+# The framework is misconfigured: a Rust suite classified as JUnit.
+#
+# The base-plus-tests run does fail, but not in a vocabulary the JUnit classifier
+# recognises. Accepting any non-zero exit as behavioural evidence would make a
+# broken build and a typo indistinguishable from a proof, so WitDiff refuses and
+# names the configuration as the likely cause (ADR-0012).
+name = "an unrecognised failure is refused, not accepted as proof"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "unrecognized_failure_kind"
+red_green_proven = false
+findings = []
+forbidden_findings = []

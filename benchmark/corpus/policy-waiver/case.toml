@@ -1,0 +1,18 @@
+# A credible new regression test, plus a weakened existing one, plus a committed
+# policy that waives the weakening.
+#
+# The waiver is the repository's recorded decision, so the finding is still
+# observed at its severity and still printed — it simply no longer blocks. The
+# receipt must list it in `waivers` with the reason, or a reader cannot tell a
+# waived finding from a missing one (ADR-0026).
+name = "a committed policy waives a finding without hiding it"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "verified_with_warnings"
+reason = "proven_with_integrity_warnings"
+red_green_proven = true
+findings = ["weakened_assertion"]
+forbidden_findings = []
+require_waiver = true

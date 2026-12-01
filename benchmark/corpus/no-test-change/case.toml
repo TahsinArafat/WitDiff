@@ -1,0 +1,15 @@
+# Production code changed; no dedicated test file was touched.
+#
+# There is nothing to transplant, so no experiment is attempted and none is
+# claimed. The default gate treats this as a pass, which is ADR-0013's
+# distinction between "nothing to prove" and "the proof failed".
+name = "a production-only change claims no proof"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "no_changed_tests"
+reason = "no_dedicated_tests_changed"
+red_green_proven = false
+findings = []
+forbidden_findings = []

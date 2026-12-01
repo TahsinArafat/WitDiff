@@ -1,0 +1,19 @@
+# Mutation runs for a non-Rust project.
+#
+# The point is the receipt's mutation section: a Python change must produce
+# generated mutants, and at least one must be decided, rather than the section
+# being absent because mutation is Rust-only (ADR-0033). Mutation is
+# supplementary, so the verdict is the same `verified` the red/green proof
+# already earned.
+name = "mutation runs for Python"
+language = "python"
+requires = ["python3"]
+
+[ground_truth]
+status = "verified"
+reason = "proven"
+red_green_proven = true
+findings = []
+forbidden_findings = []
+mutation_generated_at_least = 1
+mutation_decided_at_least = 1

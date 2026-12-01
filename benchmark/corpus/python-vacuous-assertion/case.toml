@@ -1,0 +1,15 @@
+# The same vacuous assertion, in a different language.
+#
+# The corpus is data: this case is the Rust `vacuous-assertion` case written
+# against pytest, with no Rust anywhere in the fixture. It exists so the corpus
+# cannot quietly become a Rust-only regression suite.
+name = "a vacuous pytest assertion cannot prove a fix"
+language = "python"
+requires = ["python3"]
+
+[ground_truth]
+status = "not_verified"
+reason = "base_also_passes"
+red_green_proven = false
+findings = ["trivial_assertion"]
+forbidden_findings = []

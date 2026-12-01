@@ -1,0 +1,16 @@
+# A new test asserts a double's own configured answer.
+#
+# The assertion is exact and the test passes — and it would pass whatever the
+# production code does, because the value it checks is one the test itself
+# supplied. The change also adds a credible regression test, so the red/green
+# experiment genuinely succeeds; the substitution is what blocks the verdict.
+name = "asserting a double's configured answer is not evidence"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "blocked_by_integrity_finding"
+red_green_proven = true
+findings = ["mock_substitution"]
+forbidden_findings = ["removed_assertion", "trivial_assertion"]

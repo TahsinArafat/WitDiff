@@ -1,0 +1,21 @@
+# A new test that calls the code and checks nothing.
+#
+# Lower severity than a vacuous assertion: the test does exercise the code, it
+# simply asserts nothing about the result, so it is a warning rather than a
+# blocker. It still cannot produce a proof, because it passes on the base
+# revision too.
+#
+# This case is Python rather than Rust on purpose. `assertion_free_test` is a
+# rule of the shared engine (`testshape`), which every language except Rust uses;
+# the Rust analyzer predates it and has no equivalent. The corpus records that
+# asymmetry rather than hiding it — see `docs/benchmark.md`.
+name = "a new test with no assertion proves nothing"
+language = "python"
+requires = ["python3"]
+
+[ground_truth]
+status = "not_verified"
+reason = "base_also_passes"
+red_green_proven = false
+findings = ["assertion_free_test"]
+forbidden_findings = ["trivial_assertion"]

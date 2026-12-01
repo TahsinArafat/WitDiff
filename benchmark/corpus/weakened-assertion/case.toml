@@ -1,0 +1,16 @@
+# An existing assertion is replaced by a weaker one about the same subject.
+#
+# `assert_eq!(classify(5), "positive")` becomes a check that the result is merely
+# not some other string. The weakened test passes on the base revision too, so
+# the experiment produces no red — and the weakening is reported as its own
+# finding rather than being folded into a generic removal.
+name = "weakening an existing assertion is not a proof"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "base_also_passes"
+red_green_proven = false
+findings = ["weakened_assertion"]
+forbidden_findings = ["removed_assertion", "changed_expected_value"]

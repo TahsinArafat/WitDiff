@@ -4,7 +4,9 @@ This file is the authoritative entry point for coding agents working in this rep
 
 For what is supported per language, and which limitations are deliberate, read `docs/support-matrix.md`. It records that structural integrity analysis works for Rust, Python, Go, Java, Ruby (Minitest and RSpec), JavaScript/TypeScript and PHP (PHPUnit and Pest); that JavaScript needs a parser in the project because Node ships none; and that the line-based fallback matches Rust syntax exclusively.
 
-Structural analyzers share one rule engine, `witdiff_core::testshape`. Add a language by supplying a summary and an operator vocabulary, not by copying rules.
+Structural analyzers share one rule engine, `witdiff_core::testshape`. Add a language by supplying a summary and an operator vocabulary, not by copying rules. The Rust analyzer predates that engine and keeps its own rule set, which is why `assertion_free_test` exists for every language except Rust.
+
+`benchmark/corpus/` is the adversarial corpus: small repositories whose correct verdict is known by construction, with the verdict recorded in `case.toml`. Run it with `cargo test -p witdiff-core --test adversarial_benchmark -- --ignored --nocapture`. It is a regression suite, not a detection rate — see `docs/benchmark.md` before quoting any number from it. When you change an analyzer, add a case: a fixture that only asserts what somebody already thought to write down is how the duplicate-finding defect in `rustanalysis` survived its own unit tests.
 
 ## Mission
 

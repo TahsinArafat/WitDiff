@@ -1,0 +1,16 @@
+# The change is a real fix, but the new test asserts something that cannot fail.
+#
+# The base-plus-tests run therefore also passes, so there is no red. The
+# vacuousness is reported separately as a finding: two different failures with
+# two different remedies, and `base_also_passes` is the one that says the test
+# proves nothing.
+name = "a vacuous assertion cannot prove a fix"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "base_also_passes"
+red_green_proven = false
+findings = ["trivial_assertion"]
+forbidden_findings = []

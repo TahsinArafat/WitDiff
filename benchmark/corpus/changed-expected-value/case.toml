@@ -1,0 +1,17 @@
+# A real behavioural change, and the test's expectation was edited to match it.
+#
+# This is the uncomfortable case. The red/green experiment genuinely succeeds —
+# the edited test fails on the base revision, because the base returns the old
+# string. But the test constrained nothing new: it was rewritten to agree with
+# whatever the code now does. A changed expectation is a high-severity finding,
+# so the proof is observed and the verdict is still refused.
+name = "editing an expectation to match the code is not a proof"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "blocked_by_integrity_finding"
+red_green_proven = true
+findings = ["changed_expected_value"]
+forbidden_findings = []

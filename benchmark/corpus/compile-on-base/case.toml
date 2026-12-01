@@ -1,0 +1,16 @@
+# The new test calls an API this change introduces.
+#
+# Transplanted onto the base revision it does not compile, and a compile failure
+# is deliberately not treated as behavioural red evidence (ADR-0003): a missing
+# symbol is not the test failing. The remedy is to split the change, and the
+# reason says so.
+name = "a test that cannot compile on the base is not red evidence"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "base_incompatible"
+reason = "test_did_not_compile_on_base"
+red_green_proven = false
+findings = []
+forbidden_findings = []

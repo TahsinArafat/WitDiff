@@ -1,0 +1,16 @@
+# A test that already ran is skipped by this change.
+#
+# The distinction from a born-ignored test is the whole point (ADR-0028): a test
+# that was never run cannot have been silenced, so a newly added `#[ignore]`
+# reports nothing. This one existed at the base revision and passed there, so
+# skipping it removes evidence the suite used to have.
+name = "newly ignoring an existing test removes evidence"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "base_also_passes"
+red_green_proven = false
+findings = ["ignored_test"]
+forbidden_findings = []

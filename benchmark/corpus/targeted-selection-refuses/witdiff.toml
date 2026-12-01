@@ -1,0 +1,3 @@
+[verification]
+framework = "pytest"
+targeted_test_selection = true

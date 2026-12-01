@@ -1,0 +1,16 @@
+# The change fixes an already-red suite and adds a credible regression test.
+#
+# The pristine base control run is red, so no later failure can be attributed to
+# the changed tests: the base never established that the suite runs. This is the
+# case that stops "the base is broken" from being read as "the tests prove the
+# change".
+name = "a red base control cannot attribute a failure"
+language = "rust"
+requires = []
+
+[ground_truth]
+status = "not_verified"
+reason = "base_control_failed"
+red_green_proven = false
+findings = []
+forbidden_findings = []

@@ -1,0 +1,6 @@
+# The repository has decided this rule warns rather than blocks. The finding is
+# still reported; only its effect on the verdict changes.
+[[policy.rules]]
+rule = "weakened_assertion"
+weight = "warn"
+reason = "this suite is being migrated assertion by assertion"

@@ -1,0 +1,16 @@
+# The same substitution, through a real Python summarizer.
+#
+# The Rust cases prove the rule; this one proves the Python analyzer actually
+# records `calc = MagicMock()` as a binding and normalizes `calc.add(2, 3)` as a
+# subject rooted at `calc`. A rule that only fires on a hand-built summary would
+# pass the unit tests and do nothing in the field.
+name = "a Python double's configured answer is not evidence"
+language = "python"
+requires = ["python3"]
+
+[ground_truth]
+status = "not_verified"
+reason = "blocked_by_integrity_finding"
+red_green_proven = true
+findings = ["mock_substitution"]
+forbidden_findings = ["removed_assertion", "trivial_assertion"]
