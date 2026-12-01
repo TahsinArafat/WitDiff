@@ -1,0 +1,17 @@
+# Shell scripts are POSIX and must keep their LF endings on every platform.
+#
+# Without this, a Windows checkout converts them to CRLF. `sh` then fails on the
+# carriage returns, and any test that lifts a fragment of a script by searching
+# for "esac\n" finds nothing — measured on the Windows CI job: four installer
+# tests failed with "the archive case must terminate" against a file that
+# terminates it correctly.
+*.sh   text eol=lf
+*.ps1  text eol=crlf
+
+# Rust source is byte-position-sensitive: the analyzers and the mutation
+# collector work on byte spans, so a conversion would move every offset.
+*.rs   text eol=lf
+
+# Fixtures the corpus commits are code as well, and the `.toml` cases are read
+# by the same byte offsets.
+*.toml text eol=lf
