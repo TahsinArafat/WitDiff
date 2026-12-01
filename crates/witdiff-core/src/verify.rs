@@ -732,17 +732,35 @@ pub fn verify_repository(
     // It runs against the head revision in its own worktree, so it cannot
     // disturb the developer's working tree.
     let mutation = if config.verification.mutation {
-        let production_paths: Vec<String> = inspect
-            .changed_files
-            .iter()
-            .filter(|file| {
-                !file.is_test
-                    && !matches!(file.kind, ChangeKind::Deleted)
-                    && !file.path_is_lossy
-                    && file.path.ends_with(".rs")
-            })
-            .map(|file| file.path.clone())
-            .collect();
+        // Which source files this language mutates. Rust and Python have
+        // collectors (ADR-0011, ADR-0033); a framework with none gets no
+        // mutants and a note, rather than an absent section that reads as
+        // "nothing survived".
+        let source_extension = match framework {
+            TestFramework::Cargo => Some("rs"),
+            TestFramework::Pytest => Some("py"),
+            _ => None,
+        };
+        let production_paths: Vec<String> = match source_extension {
+            Some(extension) => inspect
+                .changed_files
+                .iter()
+                .filter(|file| {
+                    !file.is_test
+                        && !matches!(file.kind, ChangeKind::Deleted)
+                        && !file.path_is_lossy
+                        && file.path.ends_with(&format!(".{extension}"))
+                })
+                .map(|file| file.path.clone())
+                .collect(),
+            None => {
+                notes.push(format!(
+                    "mutation is not available for {}; the red/green evidence above is unaffected",
+                    framework.as_str()
+                ));
+                Vec::new()
+            }
+        };
         match crate::mutation_runner::analyze_mutations(
             repo,
             config,

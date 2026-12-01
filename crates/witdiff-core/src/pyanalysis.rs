@@ -193,6 +193,148 @@ impl Interpreter {
         }
         Ok(summary)
     }
+
+    /// Run the mutation script against one file.
+    fn mutant_candidates(&self, path: &Path) -> Result<MutationCandidates> {
+        let script = tempfile::Builder::new()
+            .prefix("witdiff-pymutate-")
+            .suffix(".py")
+            .tempfile_in(&self.working_directory)
+            .context("failed creating the Python mutation script")?;
+        std::fs::write(script.path(), crate::pyscript::MUTATION_SCRIPT)
+            .context("failed writing the Python mutation script")?;
+
+        let mut args = self.prefix.clone();
+        args.push(script.path().to_string_lossy().into_owned());
+        args.push(path.to_string_lossy().into_owned());
+        let output = crate::runner::output_with_sandbox(
+            &self.program,
+            &args,
+            &self.working_directory,
+            self.sandbox.as_ref(),
+        )
+        .with_context(|| {
+            format!(
+                "failed to run `{}` to mutate {}; is the interpreter on PATH?",
+                self.program,
+                path.display()
+            )
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!(
+                "`{}` exited with {} while mutating {}: {}",
+                self.program,
+                output.status,
+                path.display(),
+                stderr.trim()
+            );
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let candidates: MutationCandidates = serde_json::from_str(&stdout).with_context(|| {
+            format!(
+                "the Python mutation report for {} was not valid JSON",
+                path.display()
+            )
+        })?;
+        if candidates.format != crate::pyscript::MUTATION_FORMAT {
+            anyhow::bail!(
+                "the Python mutation report for {} used format {}, but this build expects {}",
+                path.display(),
+                candidates.format,
+                crate::pyscript::MUTATION_FORMAT
+            );
+        }
+        Ok(candidates)
+    }
+}
+
+/// One mutation operator instance, as reported by the Python script.
+#[derive(Debug, Deserialize)]
+struct MutationCandidate {
+    start: usize,
+    end: usize,
+    operator: String,
+    replacement: String,
+    line: usize,
+    #[serde(default)]
+    function: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MutationCandidates {
+    #[serde(default)]
+    format: u32,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    mutants: Vec<MutationCandidate>,
+}
+
+/// Generate every Python mutant for one changed file.
+///
+/// The script reports candidates with byte spans; filtering to the changed lines
+/// and excluding test regions happens here, so "production code only" is enforced
+/// by one implementation rather than once per language (ADR-0033).
+///
+/// Returns an empty vector when the file does not parse, which the caller reports
+/// as a note rather than treating as "no mutants".
+pub fn mutants_for_python_file(
+    interpreter: &Interpreter,
+    path: &str,
+    source: &str,
+    changed_lines: &[usize],
+    test_regions: &[(usize, usize)],
+) -> Result<Vec<crate::mutation::Mutant>> {
+    let file = Path::new(path);
+    let candidates = interpreter.mutant_candidates(file)?;
+    // A file that does not parse yields no mutants, which is indistinguishable
+    // from "nothing to mutate" unless the reason is carried out.
+    if let Some(error) = &candidates.error {
+        anyhow::bail!(
+            "{} could not be parsed, so it was not mutated: {error}",
+            path
+        );
+    }
+
+    let mut mutants = Vec::new();
+    for candidate in candidates.mutants {
+        if !changed_lines.contains(&candidate.line) {
+            continue;
+        }
+        if test_regions
+            .iter()
+            .any(|(start, end)| candidate.start >= *start && candidate.end <= *end)
+        {
+            continue;
+        }
+        let Some(operator) = crate::mutation::Operator::parse(&candidate.operator) else {
+            continue;
+        };
+        let Some(original) = source.get(candidate.start..candidate.end) else {
+            continue;
+        };
+        if original == candidate.replacement {
+            continue;
+        }
+        mutants.push(crate::mutation::Mutant {
+            id: crate::mutation::mutant_id(path, candidate.start, candidate.end, operator),
+            path: path.to_owned(),
+            operator: operator.as_str().to_owned(),
+            line: candidate.line,
+            start: candidate.start,
+            end: candidate.end,
+            original: original.to_owned(),
+            replacement: candidate.replacement,
+            function: candidate.function,
+        });
+    }
+
+    mutants.sort_by(|a, b| (a.start, a.operator.as_str()).cmp(&(b.start, b.operator.as_str())));
+    mutants.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.operator == b.operator);
+    Ok(mutants)
 }
 
 /// The Python operator vocabulary.
@@ -407,5 +549,88 @@ mod tests {
         assert!(OPERATORS.comparisons.contains(&" NotEq "));
         assert!(OPERATORS.unary.contains(&"Not "));
         assert!(OPERATORS.trivials.contains(&"True"));
+    }
+
+    /// Every operator is generated from a real file, under the project's own
+    /// interpreter (ADR-0033).
+    ///
+    /// Not ignored: `python3` is present wherever the workspace's own tests run,
+    /// and a mutation collector that silently produces nothing is exactly the
+    /// failure this asserts against.
+    #[test]
+    fn python_mutants_cover_every_operator() {
+        let source = "\
+def classify(value):
+    if value > 0 and value != 5:
+        return True
+    if not value:
+        return 1
+    return 0
+";
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("calc.py");
+        std::fs::write(&path, source).expect("write source");
+        let interpreter = Interpreter::from_test_command(
+            &["python3".to_owned(), "-m".to_owned(), "pytest".to_owned()],
+            dir.path(),
+        )
+        .expect("python3 should be available");
+
+        let all_lines: Vec<usize> = (1..=source.lines().count()).collect();
+        let mutants = mutants_for_python_file(&interpreter, "calc.py", source, &all_lines, &[])
+            .expect("mutation should be generated");
+
+        let operators: Vec<&str> = mutants
+            .iter()
+            .map(|mutant| mutant.operator.as_str())
+            .collect();
+        for expected in [
+            "equality_flip",
+            "comparison_boundary",
+            "logical_flip",
+            "boolean_flip",
+            "condition_negation",
+            "numeric_substitution",
+        ] {
+            assert!(
+                operators.contains(&expected),
+                "{expected} was not generated; got {operators:?}"
+            );
+        }
+    }
+
+    /// A mutant is never generated inside a test region, and never outside the
+    /// changed lines (ADR-0011's "production only", ADR-0033's shared filter).
+    #[test]
+    fn python_mutants_respect_test_regions_and_changed_lines() {
+        let source = "\
+def helper(value):
+    return value == 1
+
+
+def test_helper():
+    assert helper(1) == 1
+";
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("calc.py");
+        std::fs::write(&path, source).expect("write source");
+        let interpreter = Interpreter::from_test_command(
+            &["python3".to_owned(), "-m".to_owned(), "pytest".to_owned()],
+            dir.path(),
+        )
+        .expect("python3 should be available");
+
+        // Only line 2 changed, and the test function is a test region.
+        let regions = vec![(source.find("def test_helper").unwrap(), source.len())];
+        let mutants =
+            mutants_for_python_file(&interpreter, "calc.py", source, &[2], &regions).unwrap();
+        assert!(
+            !mutants.is_empty(),
+            "the changed production line must yield a mutant"
+        );
+        assert!(
+            mutants.iter().all(|mutant| mutant.line == 2),
+            "a mutant was generated outside the changed lines: {mutants:?}"
+        );
     }
 }

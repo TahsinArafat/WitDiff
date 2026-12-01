@@ -109,6 +109,22 @@ impl Operator {
             Operator::NumericSubstitution => "numeric_substitution",
         }
     }
+
+    /// Parse an operator name, as reported by a language helper.
+    ///
+    /// Returns `None` for an unknown name so a helper and this build cannot
+    /// silently disagree about the operator set.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "equality_flip" => Some(Operator::EqualityFlip),
+            "comparison_boundary" => Some(Operator::ComparisonBoundary),
+            "logical_flip" => Some(Operator::LogicalFlip),
+            "boolean_flip" => Some(Operator::BooleanFlip),
+            "condition_negation" => Some(Operator::ConditionNegation),
+            "numeric_substitution" => Some(Operator::NumericSubstitution),
+            _ => None,
+        }
+    }
 }
 
 /// Generate every mutant for one changed file.
@@ -492,7 +508,10 @@ impl ExprCollector<'_> {
 /// Derived from the path, span and operator rather than from a counter, so the
 /// same revision pair yields the same IDs across runs and cached results stay
 /// addressable without storing a mapping.
-fn mutant_id(path: &str, start: usize, end: usize, operator: Operator) -> String {
+///
+/// Public because a language helper that reports spans rather than Rust nodes
+/// must produce the same IDs as the Rust collector.
+pub fn mutant_id(path: &str, start: usize, end: usize, operator: Operator) -> String {
     let mut hasher = Sha256::new();
     hasher.update(path.as_bytes());
     hasher.update(start.to_string().as_bytes());

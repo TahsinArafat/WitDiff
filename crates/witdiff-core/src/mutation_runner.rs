@@ -45,6 +45,28 @@ pub fn analyze_mutations(
 ) -> Result<Option<MutationReport>> {
     let mut report = MutationReport::default();
 
+    // Which language's operators to mutate with. Rust has its own collector over
+    // `syn`; Python's runs under the project's own interpreter (ADR-0033). A
+    // language with no collector gets no mutants, and the report says so rather
+    // than presenting "no mutants" as "no survivors".
+    let python = if framework == TestFramework::Pytest {
+        match crate::pyanalysis::Interpreter::from_test_command(
+            &config.verification.test_command,
+            repo.root(),
+        ) {
+            Some(interpreter) => Some(interpreter),
+            None => {
+                report.notes.push(
+                    "mutation is not available: no Python interpreter could be derived from the test command"
+                        .to_owned(),
+                );
+                return Ok(None);
+            }
+        }
+    } else {
+        None
+    };
+
     // Generate every candidate first, so the bounds apply to a deterministic
     // population rather than to whatever order the files happen to be in.
     let mut candidates: Vec<Mutant> = Vec::new();
@@ -67,7 +89,23 @@ pub fn analyze_mutations(
             }
         };
         let regions = test_regions(&source);
-        candidates.extend(mutants_for_file(path, &source, &changed_lines, &regions));
+        match python.as_ref() {
+            Some(interpreter) => {
+                match crate::pyanalysis::mutants_for_python_file(
+                    interpreter,
+                    path,
+                    &source,
+                    &changed_lines,
+                    &regions,
+                ) {
+                    Ok(mutants) => candidates.extend(mutants),
+                    Err(error) => report.notes.push(format!(
+                        "{path}: mutation could not be generated, so no mutants were attempted: {error}"
+                    )),
+                }
+            }
+            None => candidates.extend(mutants_for_file(path, &source, &changed_lines, &regions)),
+        }
     }
 
     if candidates.is_empty() {
