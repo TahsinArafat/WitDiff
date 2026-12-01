@@ -1287,3 +1287,67 @@ fn the_readme_never_names_a_script_the_user_is_not_guaranteed_to_have() {
         );
     }
 }
+
+/// The documented one-liner must update an older install, not refuse it.
+///
+/// It refused. The "already installed" check ran before the target version was
+/// resolved and bailed out on any existing binary, so a user on 1.0.0-alpha.5
+/// was told to re-run with `--force` to get 1.0.0 — the installer could not
+/// update anything, which is the opposite of what `curl ... | sh` promises.
+///
+/// The decision line is printed before any download, so this runs offline: the
+/// archive fetch is left to fail and only the decision is asserted. A source
+/// search would not do — the old code mentions `$DEST/witdiff` whether or not it
+/// compares versions, which is the "mentions it" versus "handles it" trap this
+/// file has hit before.
+#[test]
+fn an_older_install_is_updated_rather_than_refused() {
+    let root = integrations().parent().expect("repository root").to_owned();
+    let script = root.join("install.sh");
+    let sandbox = tempfile::TempDir::new().expect("temp dir");
+    let dest = sandbox.path().join("dest");
+    std::fs::create_dir_all(&dest).expect("dest");
+
+    // An installed binary that reports a different version, as a real older
+    // install would. `fs::write` leaves it non-executable and the installer
+    // runs it to read its version, so the bit is set where that is meaningful.
+    let binary = dest.join("witdiff");
+    std::fs::write(&binary, "#!/bin/sh\necho 'witdiff 0.0.1'\n").expect("stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stub executable");
+    }
+    assert!(binary.exists());
+
+    let output = std::process::Command::new("sh")
+        .arg(&script)
+        .arg("--to")
+        .arg(&dest)
+        .arg("--version")
+        .arg("v9.9.9")
+        .output()
+        .expect("run install.sh");
+
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(
+        text.contains("updating:"),
+        "an older install must be updated, not refused; got {text}"
+    );
+    assert!(
+        !text.contains("already installed"),
+        "the installer must not refuse an older version; got {text}"
+    );
+    // Where the stub can actually be executed, the version it reports is read.
+    #[cfg(unix)]
+    assert!(
+        text.contains("updating: 0.0.1 -> 9.9.9"),
+        "the installed version must be compared with the target; got {text}"
+    );
+}

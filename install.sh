@@ -35,7 +35,7 @@ Usage: install.sh [options]
   --version <tag>   Release tag to install (default: the latest release).
   --to <dir>        Install directory (default: $HOME/.local/bin).
   --uninstall       Remove an installed witdiff and exit.
-  --force           Install even if a different version is already present.
+  --force           Reinstall even if the same version is already present.
   -h, --help        Show this message.
 
 The archive is verified against the release's SHA256SUMS before it is used.
@@ -193,13 +193,6 @@ mkdir -p "$DEST" || { echo "error: cannot create $DEST" >&2; exit 1; }
   exit 1
 }
 
-if [ -f "$DEST/witdiff" ] && [ "$FORCE" -eq 0 ]; then
-  current=$("$DEST/witdiff" --version 2>/dev/null || echo "unknown")
-  echo "witdiff is already installed at $DEST/witdiff ($current)"
-  echo "Re-run with --force to replace it."
-  exit 0
-fi
-
 if [ -z "$VERSION" ]; then
   # Not /releases/latest: an alpha is a prerelease, and that endpoint skips
   # those. Asking the API for the newest release of any kind is correct for
@@ -212,6 +205,30 @@ if [ -z "$VERSION" ]; then
   }
 fi
 echo "version:  $VERSION"
+
+# The installed copy is replaced whenever it is not already the requested
+# version, so `curl ... | sh` is an update rather than a refusal.
+#
+# This check used to run before the version was known and bail out on any
+# existing binary, which meant the documented one-liner could not update
+# anything: a user on 1.0.0-alpha.5 was told to re-run with --force to get
+# 1.0.0. The two versions are printed rather than ordered, because comparing
+# them portably is a separate problem and "1.0.0-alpha.5 -> 1.0.0" is
+# unambiguous without it.
+if [ -f "$DEST/witdiff" ]; then
+  current=$("$DEST/witdiff" --version 2>/dev/null | awk '{print $2}')
+  [ -n "$current" ] || current="unknown"
+  if [ "$current" = "${VERSION#v}" ]; then
+    if [ "$FORCE" -eq 0 ]; then
+      echo "already up to date: $current"
+      echo "(re-run with --force to reinstall the same version)"
+      exit 0
+    fi
+    echo "reinstalling: $current"
+  else
+    echo "updating: $current -> ${VERSION#v}"
+  fi
+fi
 
 # Windows ships a zip, every other target a tarball. The triple is named
 # explicitly rather than pattern-matched on "windows", so adding a target
