@@ -98,6 +98,44 @@ impl TestFramework {
         ]
     }
 
+    /// Why this framework cannot be narrowed to the changed tests, or `None` if
+    /// it can.
+    ///
+    /// Only `cargo` can: `--test <target>` is a real selection whose equivalence
+    /// to the full suite is provable, and ADR-0008 enumerates the cases where it
+    /// is not. Every other framework runs its whole suite, and this method is
+    /// what says so.
+    ///
+    /// The distinction matters to the reader of a receipt. Before this existed, a
+    /// pytest repository that asked for targeted selection was told "the
+    /// configured test command is not a cargo invocation" — which reads as a
+    /// misconfiguration to be fixed, when the truth is that WitDiff has no
+    /// narrowing for pytest at all. A refusal should name the capability that is
+    /// absent, not the tool that is missing (ADR-0032).
+    pub fn unnarrowable_reason(self) -> Option<&'static str> {
+        match self {
+            TestFramework::Cargo => None,
+            TestFramework::Pytest => Some(
+                "pytest has no targeted invocation WitDiff can prove equivalent to the full suite",
+            ),
+            TestFramework::JavaScript => Some(
+                "jest and vitest have no targeted invocation WitDiff can prove equivalent to the full suite",
+            ),
+            TestFramework::Go => Some(
+                "go test has no targeted invocation WitDiff can prove equivalent to the full suite",
+            ),
+            TestFramework::Java => Some(
+                "the JUnit runners have no targeted invocation WitDiff can prove equivalent to the full suite",
+            ),
+            TestFramework::Ruby => Some(
+                "minitest and rspec have no targeted invocation WitDiff can prove equivalent to the full suite",
+            ),
+            TestFramework::Php => Some(
+                "phpunit and pest have no targeted invocation WitDiff can prove equivalent to the full suite",
+            ),
+        }
+    }
+
     /// The default framework for a declared project language.
     ///
     /// Only `rust` has a default, because that is the language the existing
@@ -850,6 +888,38 @@ mod tests {
         }
         assert_eq!(TestFramework::parse("nonsense"), None);
         assert_eq!(TestFramework::parse(""), None);
+    }
+
+    /// Exactly one framework can be narrowed, and every other one says why
+    /// (ADR-0032).
+    ///
+    /// Enumerated rather than spot-checked so a new framework cannot be added
+    /// without deciding whether it has a narrowing strategy.
+    #[test]
+    fn only_cargo_has_a_narrowing_strategy() {
+        let narrowable: Vec<&str> = TestFramework::all()
+            .into_iter()
+            .filter(|framework| framework.unnarrowable_reason().is_none())
+            .map(TestFramework::as_str)
+            .collect();
+        assert_eq!(
+            narrowable,
+            vec!["cargo"],
+            "only cargo may be narrowable; every other framework must state why it is not"
+        );
+        for framework in TestFramework::all() {
+            if framework == TestFramework::Cargo {
+                continue;
+            }
+            let reason = framework
+                .unnarrowable_reason()
+                .unwrap_or_else(|| panic!("{} must refuse", framework.as_str()));
+            assert!(
+                reason.contains("full suite"),
+                "{} must say the full suite runs instead, got {reason:?}",
+                framework.as_str()
+            );
+        }
     }
 
     #[test]

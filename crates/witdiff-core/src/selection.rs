@@ -77,8 +77,16 @@ pub fn derive_test_targets(changed_test_files: &[String]) -> Option<Vec<String>>
 /// the caller can still run full-suite evidence.
 pub fn build_targeted_command(
     base: &CommandSpec,
+    framework: crate::framework::TestFramework,
     changed_test_files: &[String],
 ) -> (CommandSpec, SelectionOutcome) {
+    // The framework is checked first: whether a narrowing strategy exists at all
+    // is a property of the framework, and only cargo has one (ADR-0032). Asking
+    // the cargo-specific questions of a pytest command produced a refusal that
+    // named the wrong thing.
+    if let Some(reason) = framework.unnarrowable_reason() {
+        return (base.clone(), SelectionOutcome::NotNarrowable(reason));
+    }
     if let Some(reason) = unnarrowable_reason(base) {
         return (base.clone(), SelectionOutcome::NotNarrowable(reason));
     }
@@ -110,10 +118,11 @@ pub fn build_targeted_command(
     )
 }
 
-/// The reason the configured command cannot be narrowed, if it cannot.
+/// The reason a *cargo* command cannot be narrowed, if it cannot.
 ///
 /// Every branch here corresponds to a way that appending `--test` would change
-/// or misrepresent what cargo runs.
+/// or misrepresent what cargo runs. The caller has already established that the
+/// framework is cargo.
 fn unnarrowable_reason(base: &CommandSpec) -> Option<&'static str> {
     let program = std::path::Path::new(&base.program)
         .file_name()
@@ -149,6 +158,7 @@ fn unnarrowable_reason(base: &CommandSpec) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::framework::TestFramework;
 
     fn spec(program: &str, args: &[&str]) -> CommandSpec {
         CommandSpec {
@@ -191,7 +201,8 @@ mod tests {
     #[test]
     fn builds_a_narrowed_command() {
         let base = spec("cargo", &["test", "--all-features"]);
-        let (command, outcome) = build_targeted_command(&base, &paths(&["tests/alpha.rs"]));
+        let (command, outcome) =
+            build_targeted_command(&base, TestFramework::Cargo, &paths(&["tests/alpha.rs"]));
         assert_eq!(
             outcome,
             SelectionOutcome::Targeted(vec!["alpha".to_owned()])
@@ -206,8 +217,11 @@ mod tests {
     #[test]
     fn narrows_multiple_targets_behind_the_subcommand() {
         let base = spec("cargo", &["test", "--all-features"]);
-        let (command, outcome) =
-            build_targeted_command(&base, &paths(&["tests/alpha.rs", "tests/beta.rs"]));
+        let (command, outcome) = build_targeted_command(
+            &base,
+            TestFramework::Cargo,
+            &paths(&["tests/alpha.rs", "tests/beta.rs"]),
+        );
         assert_eq!(
             outcome,
             SelectionOutcome::Targeted(vec!["alpha".to_owned(), "beta".to_owned()])
@@ -230,7 +244,8 @@ mod tests {
     #[test]
     fn keeps_harness_arguments_after_the_separator() {
         let base = spec("cargo", &["test", "--quiet", "--", "--test-threads=1"]);
-        let (command, _) = build_targeted_command(&base, &paths(&["tests/alpha.rs"]));
+        let (command, _) =
+            build_targeted_command(&base, TestFramework::Cargo, &paths(&["tests/alpha.rs"]));
         let separator = command.args.iter().position(|arg| arg == "--").unwrap();
         assert_eq!(
             command.args[..separator],
@@ -250,7 +265,8 @@ mod tests {
     fn refuses_to_narrow_all_targets() {
         // Verified against cargo: --all-targets would run everything.
         let base = spec("cargo", &["test", "--all-targets", "--all-features"]);
-        let (command, outcome) = build_targeted_command(&base, &paths(&["tests/alpha.rs"]));
+        let (command, outcome) =
+            build_targeted_command(&base, TestFramework::Cargo, &paths(&["tests/alpha.rs"]));
         assert_eq!(
             outcome,
             SelectionOutcome::NotNarrowable(
@@ -263,17 +279,48 @@ mod tests {
         );
     }
 
+    /// A framework with no narrowing strategy refuses, and the refusal names the
+    /// missing capability rather than the tool (ADR-0032).
+    ///
+    /// The command here is deliberately *not* cargo-shaped, so the test also
+    /// pins that the framework is checked before the cargo-specific questions:
+    /// a pytest command used to be refused for "not a cargo invocation", which
+    /// reads as a misconfiguration to fix.
     #[test]
-    fn refuses_non_cargo_commands() {
+    fn refuses_frameworks_without_a_narrowing_strategy() {
         let base = spec("pytest", &["-q"]);
-        let (_, outcome) = build_targeted_command(&base, &paths(&["tests/test_alpha.py"]));
-        assert!(matches!(outcome, SelectionOutcome::NotNarrowable(_)));
+        let (_, outcome) = build_targeted_command(
+            &base,
+            TestFramework::Pytest,
+            &paths(&["tests/test_alpha.py"]),
+        );
+        let SelectionOutcome::NotNarrowable(reason) = outcome else {
+            panic!("pytest must refuse, got {outcome:?}");
+        };
+        assert!(
+            reason.contains("pytest") && reason.contains("full suite"),
+            "the refusal must name the framework and the fallback, got {reason:?}"
+        );
+    }
+
+    /// Cargo is the one framework with a strategy, so it is not refused for
+    /// lacking one — it proceeds to the cargo-specific checks.
+    #[test]
+    fn cargo_is_not_refused_for_lacking_a_strategy() {
+        let base = spec("cargo", &["test"]);
+        let (_, outcome) =
+            build_targeted_command(&base, TestFramework::Cargo, &paths(&["tests/alpha.rs"]));
+        assert!(
+            matches!(outcome, SelectionOutcome::Targeted(_)),
+            "cargo has a narrowing strategy, got {outcome:?}"
+        );
     }
 
     #[test]
     fn reports_no_targets_when_files_do_not_map() {
         let base = spec("cargo", &["test"]);
-        let (_, outcome) = build_targeted_command(&base, &paths(&["src/lib.rs"]));
+        let (_, outcome) =
+            build_targeted_command(&base, TestFramework::Cargo, &paths(&["src/lib.rs"]));
         assert_eq!(outcome, SelectionOutcome::NoTargets);
     }
 }

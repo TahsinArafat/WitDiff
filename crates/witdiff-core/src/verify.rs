@@ -166,7 +166,11 @@ pub fn verify_repository(
     // make the two sides of the experiment incomparable.
     let mut selection_notes = Vec::new();
     let (command, test_selection) = if config.verification.targeted_test_selection {
-        let (narrowed, outcome) = build_targeted_command(&configured, &inspect.changed_test_files);
+        let (narrowed, outcome) = build_targeted_command(
+            &configured,
+            config.verification.framework()?,
+            &inspect.changed_test_files,
+        );
         match outcome {
             SelectionOutcome::Targeted(targets) => {
                 selection_notes.push(format!(
