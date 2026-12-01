@@ -421,10 +421,20 @@ mod tests {
     fn an_absolute_entry_is_rejected_with_the_contract() {
         let workspace = tempfile::TempDir::new().unwrap();
         let worktree = tempfile::TempDir::new().unwrap();
+        // An actually-absolute path, derived from the platform rather than
+        // written as `/tmp/...`. On Windows `Path::is_absolute` needs a drive
+        // prefix, so `/tmp/somewhere` was not recognised as absolute, fell
+        // through to the relative branch, and failed with "does not exist in
+        // this workspace" — the wrong error for the wrong reason.
+        let absolute = tempfile::TempDir::new()
+            .unwrap()
+            .path()
+            .join("somewhere")
+            .join("node_modules");
         let error = link_dependencies(
             workspace.path(),
             worktree.path(),
-            &["/tmp/somewhere/node_modules".to_owned()],
+            &[absolute.display().to_string()],
             true,
         )
         .expect_err("an absolute path must not be attempted");

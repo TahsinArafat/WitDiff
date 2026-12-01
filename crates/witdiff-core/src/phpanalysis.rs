@@ -339,7 +339,12 @@ mod tests {
     fn toolchain() -> PhpToolchain {
         PhpToolchain {
             program: "php".to_owned(),
-            working_directory: PathBuf::from("/tmp"),
+            // A real, writable directory: the summary tool is written here. A
+            // hardcoded `/tmp` does not exist on Windows, where the create
+            // failed with "The system cannot find the path specified" and the
+            // analyzer reported the file as unparsable rather than as a
+            // platform problem. `temp_dir` exists and is writable on both.
+            working_directory: std::env::temp_dir(),
             sandbox: None,
         }
     }

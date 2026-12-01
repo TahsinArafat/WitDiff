@@ -444,9 +444,21 @@ fn terminate(pid: u32) {
     }
     #[cfg(not(unix))]
     {
-        // No portable way to signal an arbitrary child without a process
-        // handle; the waiter's reap grace keeps this from hanging forever.
-        let _ = pid;
+        // `taskkill` is the Windows equivalent of signalling a process group:
+        // `/T` terminates the whole tree, so a descendant holding the output
+        // pipes cannot keep the drain threads blocked after the direct child is
+        // gone. Spawned with an explicit argument vector, not through a shell.
+        //
+        // This was a no-op before, so the deadline did not bound execution on
+        // Windows at all — measured on the Windows CI job: a 700ms deadline
+        // against `sleep 60` returned after 60s. The comment here claimed the
+        // waiter's reap grace prevented that hang; it cannot, because the grace
+        // only begins once the child exits.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 }
 
