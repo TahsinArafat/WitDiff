@@ -127,6 +127,17 @@ fn fixture_path(stub: Option<&std::path::Path>) -> String {
     directories.join(if cfg!(windows) { ";" } else { ":" })
 }
 
+/// Render a path for embedding in a `sh -c` command string.
+///
+/// A Windows path is `D:\a\WitDiff\...`, and inside a double-quoted shell
+/// string every backslash escapes the character after it — measured on the
+/// Windows CI job: `sh` reported `D:aWitDiffWitDiffintegrationsinstall.sh: No
+/// such file or directory`, with the separators gone. POSIX shells in Git for
+/// Windows accept forward slashes, so they are substituted.
+fn shell_path(path: &std::path::Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 #[test]
 fn every_harness_ships_a_skill() {
     let found = skills();
@@ -657,7 +668,7 @@ fn the_integrations_installer_copies_only_present_harnesses() {
     let path = fixture_path(Some(&bin));
     let output = std::process::Command::new("sh")
         .arg("-c")
-        .arg(format!("sh {} .", dir.join("install.sh").display()))
+        .arg(format!("sh {} .", shell_path(&dir.join("install.sh"))))
         .current_dir(project.path())
         .env("PATH", &path)
         .env_remove("WITDIFF_INSTALL_ALL")
@@ -702,7 +713,7 @@ fn an_empty_path_installs_every_harness() {
 
     let output = std::process::Command::new("sh")
         .arg("-c")
-        .arg(format!("sh {} .", dir.join("install.sh").display()))
+        .arg(format!("sh {} .", shell_path(&dir.join("install.sh"))))
         .current_dir(project.path())
         .env("PATH", fixture_path(None))
         .env_remove("WITDIFF_INSTALL_ALL")
@@ -737,7 +748,7 @@ fn uninstall_ignores_harness_detection() {
     let run = |args: &str| {
         std::process::Command::new("sh")
             .arg("-c")
-            .arg(format!("sh {} {args}", script.display()))
+            .arg(format!("sh {} {args}", shell_path(&script)))
             .current_dir(project.path())
             .env("PATH", fixture_path(None))
             .output()
@@ -747,7 +758,7 @@ fn uninstall_ignores_harness_detection() {
     // Installed with everything forced, then removed with nothing on PATH.
     assert!(std::process::Command::new("sh")
         .arg("-c")
-        .arg(format!("sh {} .", script.display()))
+        .arg(format!("sh {} .", shell_path(&script)))
         .current_dir(project.path())
         .env("PATH", fixture_path(None))
         .env("WITDIFF_INSTALL_ALL", "1")
