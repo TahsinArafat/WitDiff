@@ -82,6 +82,21 @@ Commit `docs/keys/release.asc`. A workflow that signs but cannot verify its own
 signature warns; a release whose signature nobody can check is not much better
 than an unsigned one.
 
+## Checking your own key pair
+
+Before trusting a release, confirm the private key you hold is the one the
+committed public key describes:
+
+```bash
+docs/keys/verify-release-key.sh
+```
+
+It prompts for the passphrase through gpg's own pinentry, prints both
+fingerprints, and exits non-zero on a mismatch — including the case where the
+export yields nothing because the passphrase is wrong. It suppresses no errors:
+an export that produces no output is the failure this exists to catch, and
+hiding its cause is how it went unnoticed once already.
+
 ## Behaviour without a key
 
 - **Prerelease tag** (`-alpha`, `-beta`, `-rc`): published unsigned, with a
