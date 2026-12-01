@@ -30,7 +30,7 @@
 //! Comparing normalized forms is what allows a moved assertion to be recognized
 //! as unchanged instead of being reported as one removed and one added.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use quote::ToTokens;
 use syn::{
@@ -90,6 +90,19 @@ enum Strength {
     /// Exact equality or inequality against a literal expectation.
     Exact,
 }
+
+/// Substrings that mark a Rust test double in the expression a name is bound to.
+///
+/// A vocabulary rather than a type analysis: a miss is a false negative, while a
+/// wrong guess would block a genuinely proven change (ADR-0031).
+const MOCK_VOCABULARY: &[&str] = &[
+    "Mock::new",
+    "Mock::",
+    "mockall::Mock",
+    "mock!",
+    "Stub::new",
+    "Fake::new",
+];
 
 /// A test function observed in a parsed revision.
 #[derive(Debug, Clone)]
@@ -215,17 +228,38 @@ pub fn analyze_rust_test_change(
             ));
         }
         for assertion in &test.assertions {
-            if strength_of(&assertion.macro_name, &assertion.arguments) != Strength::Trivial {
-                continue;
-            }
-            // A trivial assertion that already existed at base proves nothing
-            // about this change, so only newly introduced ones are reported.
+            // A newly introduced assertion over a double the test bound asserts
+            // the double's own configured answer (ADR-0031). The decision is
+            // shared with the languages using `testshape`; only the subject
+            // extraction is Rust's.
             let preexisting = existing_at_base.is_some_and(|previous| {
                 previous.assertions.iter().any(|candidate| {
                     candidate.macro_name == assertion.macro_name
                         && candidate.arguments == assertion.arguments
                 })
             });
+            if !preexisting {
+                let subject = first_arg(&assertion.arguments).unwrap_or_default();
+                if let Some(root) =
+                    crate::testshape::double_subject_root(subject, &test.bindings, MOCK_VOCABULARY)
+                {
+                    findings.push(finding(
+                        Severity::High,
+                        path,
+                        assertion.line,
+                        "mock_substitution",
+                        format!(
+                            "test `{}` asserts `{subject}`, a call on `{root}` which this test bound to a test double, so it checks the double's configured answer rather than the code under test",
+                            test.name
+                        ),
+                    ));
+                }
+            }
+            if strength_of(&assertion.macro_name, &assertion.arguments) != Strength::Trivial {
+                continue;
+            }
+            // A trivial assertion that already existed at base proves nothing
+            // about this change, so only newly introduced ones are reported.
             if preexisting {
                 continue;
             }
@@ -277,41 +311,19 @@ pub fn analyze_rust_test_change(
         // "was this rewritten?" check resolves the head subject through a
         // binding; leaving it outside made the check silently ineffective.
         let findings_here = with_bindings(&head_test.bindings, || {
+            // The weakening pass decides which missing assertions were rewritten
+            // rather than deleted, and the removal pass must not contradict it.
+            // Answered separately, one exact-to-predicate edit produced both
+            // `weakened_assertion` and `removed_assertion` — and the duplicate
+            // blocked a policy waiver that named only the weakening.
+            let (weakening, rewritten) = weakening_findings(path, name, base_test, head_test);
+
             let mut local: Vec<IntegrityFinding> = Vec::new();
-            for removed in missing_assertions(base_test, head_test) {
-                // An assertion whose subject survived under a different form was
-                // rewritten, not deleted, and `weakening_findings` judges the
-                // rewrite on its own merits.
-                //
-                // An *exact* assertion is only treated as rewritten when the
-                // head counterpart resolves to the identical subject through a
-                // `let` binding. That case is a pure refactor:
-                // `assert_eq!(compute(), 4)` becoming
-                // `let v = compute(); assert_eq!(v, 4)` asserts exactly the same
-                // thing. Without it, the refactor is a false positive, and
-                // because high-severity findings block verification it
-                // downgrades a genuinely proven change.
-                //
-                // Anything looser would be wrong: an exact assertion is never
-                // silently satisfied by an unrelated predicate beside it.
-                let rewritten = head_test.assertions.iter().any(|candidate| {
-                    if !same_subject(&removed, candidate) {
-                        return false;
-                    }
-                    if !is_exact_macro(&removed.macro_name) {
-                        return true;
-                    }
-                    let (Some(left), Some(right)) = (
-                        first_arg(&removed.arguments),
-                        first_arg(&candidate.arguments),
-                    ) else {
-                        return false;
-                    };
-                    left == right || resolve_binding(right).is_some_and(|resolved| resolved == left)
-                });
-                if rewritten {
+            for index in missing_assertions(base_test, head_test) {
+                if rewritten.contains(&index) {
                     continue;
                 }
+                let removed = &base_test.assertions[index];
                 let verdict = match strength_of(&removed.macro_name, &removed.arguments) {
                     Strength::Exact => "an exact assertion was removed",
                     _ => "an assertion was removed",
@@ -327,7 +339,7 @@ pub fn analyze_rust_test_change(
                     ),
                 ));
             }
-            local.extend(weakening_findings(path, name, base_test, head_test));
+            local.extend(weakening);
             local
         });
 
@@ -490,19 +502,27 @@ fn arms_by_scrutinee(test: &TestFn) -> BTreeMap<String, Vec<&MatchArm>> {
 ///
 /// Matching is on `(macro_name, normalized arguments)`, so an assertion that
 /// only moved within the same function is not reported as removed.
-fn missing_assertions(base: &TestFn, head: &TestFn) -> Vec<Assertion> {
-    let mut unmatched: Vec<&Assertion> = head.assertions.iter().collect();
+/// Indices into `base.assertions` of the assertions with no identical
+/// counterpart in the head revision.
+///
+/// Indices rather than the assertions themselves, because the caller has to
+/// decide whether a missing assertion was *rewritten* — and that decision
+/// belongs to [`weakening_findings`], which is the pass that pairs a base
+/// assertion with its head counterpart. Both passes now work from one pairing,
+/// so they cannot disagree about the same edit.
+fn missing_assertions(base: &TestFn, head: &TestFn) -> Vec<usize> {
+    let mut unmatched: Vec<usize> = (0..head.assertions.len()).collect();
     let mut missing = Vec::new();
 
-    for assertion in &base.assertions {
-        match unmatched.iter().position(|candidate| {
-            candidate.macro_name == assertion.macro_name
-                && candidate.arguments == assertion.arguments
-        }) {
-            Some(index) => {
-                unmatched.remove(index);
+    for (index, assertion) in base.assertions.iter().enumerate() {
+        match unmatched
+            .iter()
+            .position(|candidate| identical(&head.assertions[*candidate], assertion))
+        {
+            Some(position) => {
+                unmatched.remove(position);
             }
-            None => missing.push(assertion.clone()),
+            None => missing.push(index),
         }
     }
     missing
@@ -524,29 +544,39 @@ fn missing_assertions(base: &TestFn, head: &TestFn) -> Vec<Assertion> {
 /// collides with an existing one — a second `match` arm asserting
 /// a different expected value over the same expression — would be
 /// reported as if the existing assertion had been rewritten.
+///
+/// Returns the findings and the base-assertion indices this pass consumed as
+/// rewrites. The caller needs that set to avoid also reporting those assertions
+/// as removed: the two questions — "was this rewritten?" and "was this
+/// deleted?" — are one question, and answering them separately is what made a
+/// single exact-to-predicate edit produce both `weakened_assertion` and
+/// `removed_assertion`.
 fn weakening_findings(
     path: &str,
     test_name: &str,
     base: &TestFn,
     head: &TestFn,
-) -> Vec<IntegrityFinding> {
+) -> (Vec<IntegrityFinding>, BTreeSet<usize>) {
     let mut findings = Vec::new();
 
-    let mut remaining_base: Vec<&Assertion> = base.assertions.iter().collect();
-    let mut remaining_head: Vec<&Assertion> = Vec::new();
-    for head_assertion in &head.assertions {
-        match remaining_base
+    let mut remaining_base: Vec<usize> = (0..base.assertions.len()).collect();
+    let mut remaining_head: Vec<usize> = (0..head.assertions.len()).collect();
+    for head_index in (0..head.assertions.len()).rev() {
+        let head_assertion = &head.assertions[head_index];
+        if let Some(position) = remaining_base
             .iter()
-            .position(|candidate| identical(candidate, head_assertion))
+            .position(|candidate| identical(&base.assertions[*candidate], head_assertion))
         {
-            Some(index) => {
-                remaining_base.remove(index);
-            }
-            None => remaining_head.push(head_assertion),
+            remaining_base.remove(position);
+            remaining_head.retain(|candidate| *candidate != head_index);
         }
     }
 
-    for head_assertion in &remaining_head {
+    // The base assertions this pass paired with a surviving head assertion.
+    let mut rewritten = BTreeSet::new();
+
+    for head_index in remaining_head {
+        let head_assertion = &head.assertions[head_index];
         // Pair an assertion with its true counterpart before considering a
         // looser match. Without this, a file containing both
         // `assert_eq!(receipt.status, NotVerified)` and
@@ -554,12 +584,15 @@ fn weakening_findings(
         // with the base `assert_eq!` — because the `assert_eq!` happens to
         // come first and shares a subject — and report a weakening that
         // never happened.
-        let Some(base_assertion) = remaining_base
+        let Some(position) = remaining_base
             .iter()
-            .find(|candidate| same_subject(candidate, head_assertion))
+            .position(|candidate| same_subject(&base.assertions[*candidate], head_assertion))
         else {
             continue;
         };
+        let base_index = remaining_base.remove(position);
+        rewritten.insert(base_index);
+        let base_assertion = &base.assertions[base_index];
 
         let base_strength = strength_of(&base_assertion.macro_name, &base_assertion.arguments);
         let head_strength = strength_of(&head_assertion.macro_name, &head_assertion.arguments);
@@ -610,7 +643,7 @@ fn weakening_findings(
         }
     }
 
-    findings
+    (findings, rewritten)
 }
 
 /// Whether two assertions clearly talk about the same subject expression.
@@ -1200,6 +1233,84 @@ mod tests {
             rules(&findings).contains(&"weakened_assertion"),
             "got {:?}",
             rules(&findings)
+        );
+    }
+
+    /// One edit must not be reported as two findings.
+    ///
+    /// Found by the adversarial corpus (`benchmark/corpus/weakened-assertion`):
+    /// the weakening pass paired the assertion while the removal pass rejected
+    /// the same pairing, so a single exact-to-predicate rewrite produced both
+    /// `weakened_assertion` and `removed_assertion`. The duplicate mattered
+    /// beyond tidiness — a repository waiving `weakened_assertion` still had its
+    /// gate blocked by the `removed_assertion` it never named.
+    #[test]
+    fn a_weakened_assertion_is_not_also_reported_as_removed() {
+        let base = "#[test]\nfn keeps() {\n    assert_eq!(compute(), 4);\n}\n";
+        let head = "#[test]\nfn keeps() {\n    assert!(compute() != 5);\n}\n";
+        let findings = analyze(base, head);
+        assert!(
+            rules(&findings).contains(&"weakened_assertion"),
+            "got {:?}",
+            rules(&findings)
+        );
+        assert!(
+            !rules(&findings).contains(&"removed_assertion"),
+            "one rewrite reported twice: {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// The other direction of the same rule: a predicate over an unrelated
+    /// subject is a removal, not a rewrite of the exact assertion beside it.
+    #[test]
+    fn an_unrelated_predicate_does_not_excuse_a_removed_assertion() {
+        let base = "#[test]\nfn keeps() {\n    assert_eq!(compute(), 4);\n}\n";
+        let head = "#[test]\nfn keeps() {\n    assert!(other() > 0);\n}\n";
+        let findings = analyze(base, head);
+        assert!(
+            rules(&findings).contains(&"removed_assertion"),
+            "got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// A newly added assertion over a double the test bound (ADR-0031).
+    #[test]
+    fn asserting_a_doubles_configured_answer_is_reported() {
+        let base = "#[test]\nfn keeps() {\n    assert_eq!(compute(), 4);\n}\n";
+        let head = "#[test]\nfn keeps() {\n    let calc = Mock::new();\n    assert_eq!(calc.add(2, 3), 5);\n}\n";
+        let findings = analyze(base, head);
+        assert!(
+            rules(&findings).contains(&"mock_substitution"),
+            "got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// A double used as a dependency is not substitution; the subject is the
+    /// real code. This is the common shape of a unit test.
+    #[test]
+    fn a_double_used_as_a_dependency_is_not_substitution() {
+        let base = "#[test]\nfn keeps() {\n    assert_eq!(compute(), 4);\n}\n";
+        let head = "#[test]\nfn keeps() {\n    let repo = Mock::new();\n    assert_eq!(service.count(), 3);\n}\n";
+        let findings = analyze(base, head);
+        assert!(
+            !rules(&findings).contains(&"mock_substitution"),
+            "got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// A mock assertion that predates this change is not reported, for the same
+    /// reason a pre-existing trivial assertion is not.
+    #[test]
+    fn a_preexisting_mock_assertion_is_not_reported() {
+        let source = "#[test]\nfn keeps() {\n    let calc = Mock::new();\n    assert_eq!(calc.add(2, 3), 5);\n}\n";
+        assert!(
+            !rules(&analyze(source, source)).contains(&"mock_substitution"),
+            "an unchanged file must not report substitution, got {:?}",
+            rules(&analyze(source, source))
         );
     }
 

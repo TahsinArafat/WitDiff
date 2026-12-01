@@ -347,6 +347,13 @@ const OPERATORS: crate::testshape::Operators = crate::testshape::Operators {
     ],
     unary: &["Not ", "-", "+", "~"],
     trivials: &["True", "1", "None", "[]", "{}", "()", "''", "\"\""],
+    doubles: &[
+        "MagicMock",
+        "AsyncMock",
+        "Mock(",
+        "create_autospec",
+        "patch(",
+    ],
 };
 
 /// Analyze a Python test file by comparing its base and head revisions.

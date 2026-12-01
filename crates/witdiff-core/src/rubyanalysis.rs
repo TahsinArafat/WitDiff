@@ -43,6 +43,13 @@ const OPERATORS: Operators = Operators {
     ],
     unary: &["!", "-", "+", "~"],
     trivials: &["true", "false", "1", "0", "nil"],
+    doubles: &[
+        "double(",
+        "instance_double(",
+        "class_double(",
+        "spy(",
+        "Minitest::Mock",
+    ],
 };
 
 /// Where the JDK is, and where to run it.

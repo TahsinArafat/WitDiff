@@ -45,6 +45,13 @@ const OPERATORS: Operators = Operators {
     ],
     unary: &["!", "-", "+", "~"],
     trivials: &["true", "false", "1", "0", "null", "undefined"],
+    doubles: &[
+        "jest.fn(",
+        "jest.mock(",
+        "vi.fn(",
+        "sinon.stub(",
+        "sinon.mock(",
+    ],
 };
 
 /// Where the JDK is, and where to run it.

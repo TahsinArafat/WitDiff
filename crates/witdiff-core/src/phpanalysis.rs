@@ -66,6 +66,12 @@ const OPERATORS: Operators = Operators {
     ],
     unary: &["!", "-", "+", "~"],
     trivials: &["true", "false", "1", "0", "null", "nil"],
+    doubles: &[
+        "createMock(",
+        "getMockBuilder(",
+        "Mockery::mock(",
+        "prophesize(",
+    ],
 };
 
 /// Where PHP is, and where to run it.

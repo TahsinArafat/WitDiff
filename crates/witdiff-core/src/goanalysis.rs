@@ -63,6 +63,7 @@ const OPERATORS: Operators = Operators {
     ],
     unary: &["! ", "-", "+", "~"],
     trivials: &["true", "false", "1", "0", "nil", "len(nil) == 0"],
+    doubles: &["new(Mock", "Mock{", "NewMock", "mock.New"],
 };
 
 /// Where the Go toolchain is, and where to run it.

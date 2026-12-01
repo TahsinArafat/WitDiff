@@ -114,6 +114,14 @@ pub struct Operators {
     pub unary: &'static [&'static str],
     /// Rendered forms that assert nothing.
     pub trivials: &'static [&'static str],
+    /// Substrings that mark a test double: a mock, stub, fake or spy.
+    ///
+    /// Matched against the expression a name is bound to, so `Mock::new()`,
+    /// `MagicMock()` and `new(MockCalc)` are recognised without a type checker.
+    /// A vocabulary rather than an analysis is deliberate: a miss is a false
+    /// negative, while a wrong guess would block a genuinely proven change
+    /// (ADR-0031).
+    pub doubles: &'static [&'static str],
 }
 
 /// Analyze one file's change given both revisions' summaries.
@@ -173,6 +181,43 @@ pub fn analyze(
                 format!(
                     "test `{}` contains an assertion that cannot fail (`{}`)",
                     function.name, assertion.test
+                ),
+            ));
+        }
+
+        // A newly introduced assertion whose subject is a call on a double the
+        // test itself bound asserts the double's own configured answer, which
+        // cannot fail for a behavioral reason (ADR-0031).
+        //
+        // Only a *call* on the double counts: `assert_eq!(calc, 5)` has the
+        // double itself as its subject, and comparing an object to a scalar is
+        // not the substitution shape.
+        for assertion in &function.assertions {
+            let preexisting = existing.is_some_and(|previous| {
+                previous
+                    .assertions
+                    .iter()
+                    .any(|candidate| candidate.test == assertion.test)
+            });
+            if preexisting {
+                continue;
+            }
+            let Some(subject) = subject_of_with(&assertion.test, operators, &function.bindings)
+            else {
+                continue;
+            };
+            let Some(root) = double_subject_root(&subject, &function.bindings, operators.doubles)
+            else {
+                continue;
+            };
+            findings.push(finding(
+                Severity::High,
+                path,
+                assertion.line,
+                "mock_substitution",
+                format!(
+                    "test `{}` asserts `{subject}`, a call on `{root}` which this test bound to a test double, so it checks the double's configured answer rather than the code under test",
+                    function.name
                 ),
             ));
         }
@@ -562,6 +607,67 @@ fn strip_unary(expression: &str, operators: &Operators) -> String {
     }
 }
 
+/// The name a subject is rooted at, when that root is a double the test bound.
+///
+/// Returns `None` unless the subject is a **call** on a name bound to a test
+/// double: `calc.add(2, 3)` with `calc = MagicMock()` yields `Some("calc")`, while
+/// a bare `calc`, an expression root like `a + b.c()`, and a call on anything the
+/// test did not bind all yield `None`.
+///
+/// The subject is supplied by the caller rather than derived here, because each
+/// analyzer extracts it from its own normalized form. The *decision* is shared:
+/// this is the one place that knows what substitution means (ADR-0031), so Rust —
+/// which has its own analyzer — cannot drift from the languages using this engine.
+pub fn double_subject_root(
+    subject: &str,
+    bindings: &BTreeMap<String, String>,
+    doubles: &[&str],
+) -> Option<String> {
+    let root = subject_root(subject);
+    // A subject that is its own root is not a call on anything.
+    if root == subject {
+        return None;
+    }
+    is_double(root, bindings, doubles).then(|| root.to_owned())
+}
+
+/// The name a subject expression is rooted at.
+///
+/// `calc.add(2, 3)` is rooted at `calc`, `obj->add(2)` at `obj`. A subject with
+/// no call separator is its own root, which the caller distinguishes by
+/// comparing the two.
+fn subject_root(subject: &str) -> &str {
+    for separator in [".", "->", "::"] {
+        if let Some((head, _)) = subject.split_once(separator) {
+            let head = head.trim();
+            // A head containing whitespace is not a name — `a + b.c()` is rooted
+            // at an expression, not at something the test bound.
+            if !head.is_empty() && !head.chars().any(char::is_whitespace) {
+                return head;
+            }
+        }
+    }
+    subject.trim()
+}
+
+/// Whether `name` is bound in this test to a test double.
+fn is_double(name: &str, bindings: &BTreeMap<String, String>, doubles: &[&str]) -> bool {
+    let Some(expression) = bindings.get(name) else {
+        return false;
+    };
+    let compact: String = expression
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    doubles.iter().any(|double| {
+        let needle: String = double
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        !needle.is_empty() && compact.contains(&needle)
+    })
+}
+
 /// Build an integrity finding.
 pub fn finding(
     severity: Severity,
@@ -590,6 +696,13 @@ mod tests {
         ],
         unary: &["Not ", "-", "+", "~"],
         trivials: &["True", "1", "None", "[]", "{}", "()", "''", "\"\\\"\""],
+        doubles: &[
+            "MagicMock",
+            "AsyncMock",
+            "Mock(",
+            "create_autospec",
+            "patch(",
+        ],
     };
 
     fn function(name: &str, assertions: &[&str]) -> TestFunction {
@@ -661,6 +774,99 @@ mod tests {
         assert!(
             rules(&findings).contains(&"removed_assertion"),
             "a test that no longer asserts anything must be reported, got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// Positive: a newly added assertion over a double's configured method.
+    #[test]
+    fn asserting_a_doubles_configured_answer_is_reported() {
+        let base = summary(vec![function("t", &["f() Eq 1"])]);
+        let head = summary(vec![function_with_binding(
+            "t",
+            &["calc.add(2, 3) Eq 5"],
+            ("calc", "MagicMock()"),
+        )]);
+        let findings = analyze("t.rs", "Rust", &PYTHON, Some(&base), &head);
+        assert!(
+            rules(&findings).contains(&"mock_substitution"),
+            "got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// Negative: the double is a *dependency*; the subject is the real code.
+    ///
+    /// This is the common shape of a unit test. Flagging it would block a large
+    /// fraction of legitimate suites, so it is the case the rule is built around.
+    #[test]
+    fn a_double_used_as_a_dependency_is_not_substitution() {
+        let base = summary(vec![function("t", &["f() Eq 1"])]);
+        let head = summary(vec![function_with_binding(
+            "t",
+            &["service.count() Eq 3"],
+            ("repo", "MagicMock()"),
+        )]);
+        let findings = analyze("t.rs", "Rust", &PYTHON, Some(&base), &head);
+        assert!(
+            !rules(&findings).contains(&"mock_substitution"),
+            "a double the test depends on is not the subject, got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// Ambiguous: a mock assertion that predates this change is not reported.
+    ///
+    /// Reporting it would flood every receipt touching the file with findings
+    /// about untouched history, the same reason `trivial_assertion` is additive.
+    #[test]
+    fn a_preexisting_mock_assertion_is_not_reported() {
+        let unchanged = summary(vec![function_with_binding(
+            "t",
+            &["calc.add(2, 3) Eq 5"],
+            ("calc", "MagicMock()"),
+        )]);
+        let findings = analyze("t.rs", "Rust", &PYTHON, Some(&unchanged), &unchanged);
+        assert!(
+            !rules(&findings).contains(&"mock_substitution"),
+            "an unchanged file must not report substitution, got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// Ambiguous: the double itself as subject is not the substitution shape.
+    ///
+    /// `assert_eq!(calc, 5)` compares an object to a scalar; it is not a call on
+    /// a configured double, and reporting it would be a guess.
+    #[test]
+    fn a_bare_double_subject_is_not_reported() {
+        let base = summary(vec![function("t", &["f() Eq 1"])]);
+        let head = summary(vec![function_with_binding(
+            "t",
+            &["calc Eq 5"],
+            ("calc", "MagicMock()"),
+        )]);
+        let findings = analyze("t.rs", "Rust", &PYTHON, Some(&base), &head);
+        assert!(
+            !rules(&findings).contains(&"mock_substitution"),
+            "got {:?}",
+            rules(&findings)
+        );
+    }
+
+    /// A subject rooted at an expression rather than a name is left alone.
+    #[test]
+    fn a_subject_rooted_at_an_expression_is_not_reported() {
+        let base = summary(vec![function("t", &["f() Eq 1"])]);
+        let head = summary(vec![function_with_binding(
+            "t",
+            &["a + b.c() Eq 5"],
+            ("b", "MagicMock()"),
+        )]);
+        let findings = analyze("t.rs", "Rust", &PYTHON, Some(&base), &head);
+        assert!(
+            !rules(&findings).contains(&"mock_substitution"),
+            "an unresolvable root must not be guessed at, got {:?}",
             rules(&findings)
         );
     }

@@ -44,6 +44,7 @@ const OPERATORS: Operators = Operators {
     ],
     unary: &["! ", "-", "+", "~"],
     trivials: &["true", "false", "1", "0", "null"],
+    doubles: &["mock(", "Mockito.mock(", "Mockito.spy("],
 };
 
 /// Where the JDK is, and where to run it.
