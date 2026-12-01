@@ -26,47 +26,71 @@ revisions proves nothing, however confident anyone is.
 No LLM is asked whether the work is correct. The evidence is exit codes, test
 output, diffs and hashes.
 
-## Install
+**Quick start** — [install](#install), then `witdiff init && witdiff verify
+--base origin/main` ([use](#use)). **Trying it out?** [`./demo/run.sh`](#see-it-work)
+shows it catching a test that proves nothing.
 
-One command, on Linux, macOS or Windows:
+<details>
+<summary>Contents</summary>
+
+- [Install](#install) · [Use](#use) · [See it work](#see-it-work)
+- [What it checks](#what-it-checks) · [Work with your agent](#work-with-your-agent)
+- [Documentation](#documentation) · [Principles](#principles) · [License](#license)
+
+</details>
+
+## Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh
 ```
 
-It detects your platform, downloads the matching archive, **verifies it against
-the release's `SHA256SUMS`**, and installs to `~/.local/bin`. If the checksum
-does not match, nothing is installed. It never uses `sudo`; an unwritable
-destination is reported, not escalated.
+Linux, macOS and Windows (POSIX shell). Installs to `~/.local/bin` — make sure
+that is on your `PATH`.
+
+Then, in the repository you want to check:
+
+```bash
+cd your-repo
+witdiff init                             # detect the toolchain, write witdiff.toml
+witdiff verify --base origin/main        # run the proof
+```
+
+`--base` is the branch you are merging into. That is the whole workflow; nothing
+else is required to get a verdict.
+
+<details>
+<summary><strong>Why it is safe to pipe into <code>sh</code></strong>, and the rest of the install detail</summary>
+
+The installer detects your platform, downloads the matching archive, **verifies
+it against the release's `SHA256SUMS`**, and installs to `~/.local/bin`. If the
+checksum does not match, nothing is installed. It never uses `sudo`; an
+unwritable destination is reported, not escalated.
 
 The installer checks the checksum but not a signature, because it has no key to
 trust. Stable releases also publish `SHA256SUMS.asc`, a detached GPG signature
-over the checksums, which you can verify yourself:
+over the checksums. To check one yourself, download the archive and both
+checksum files from the release page, then:
 
 ```bash
-gpg --import docs/keys/release.asc
+curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/docs/keys/release.asc | gpg --import
 gpg --verify SHA256SUMS.asc SHA256SUMS
+grep 'witdiff-x86_64-unknown-linux-gnu.tar.gz' SHA256SUMS | sha256sum -c -
 ```
 
-See `docs/keys/README.md` for the full sequence, and for why a checksum alone
-does not authenticate who published the archive.
+Signature first, checksum second — `sha256sum -c` warns and exits `0` on a line
+it cannot parse, so a corrupted `SHA256SUMS` can pass while checking nothing.
+See [`docs/keys/README.md`](docs/keys/README.md) for the full sequence, the
+fingerprint to compare against, and why a checksum alone does not authenticate
+who published the archive.
 
-<details>
-<summary>Options, other platforms, and manual install</summary>
+**Options:**
 
 ```bash
-# Every option through the same one-liner — no repository needed.
+# Through the same one-liner — no repository needed.
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --version v1.0.0-alpha.5
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --to /usr/local/bin
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --force
-```
-
-Once installed, the binary can remove itself — no copy of the script needed:
-
-```bash
-witdiff uninstall                    # the binary and its agent integrations
-witdiff uninstall --keep-integrations
-witdiff uninstall --dry-run          # show what would go
 ```
 
 Cloning the repository instead makes the flags shorter: `./install.sh --help`
@@ -173,26 +197,35 @@ curl -fsSL $U | sh -s -- --uninstall
 Both remove only what they installed, and both report what they removed. Files
 you wrote yourself are left alone, even in the same directories.
 
-**If neither works** — the binary is broken, or you are on a version that
-predates `witdiff uninstall` — two standalone scripts need nothing but a shell:
+<details>
+<summary>If neither works — the binary is broken, or you are on an older version</summary>
+
+Two standalone scripts need nothing but a shell:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/uninstall.sh | sh
 ```
+
 That is a dry run: it prints what it would remove and deletes nothing. Add
 `--execute` to actually remove it, or `--keep-integrations` to leave the agent
 packages alone. On Windows:
+
 ```powershell
 irm https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/uninstall.ps1 | iex
 # or download it, then: .\uninstall.ps1 -Execute
 ```
+
 Both restrict themselves to the directories the installer writes and report
 anything outside that rather than deleting it, and both leave shared
 directories in place unless they end up empty.
 
+</details>
+
 ## Use
 
+In the repository you want to check:
+
 ```bash
-cd your-repo
 witdiff init                             # detect the toolchain, write witdiff.toml
 witdiff verify --base origin/main        # run the proof
 ```
@@ -251,12 +284,14 @@ PHP (PHPUnit, Pest).
 
 **Test-integrity findings** — a change that weakens its own tests is reported:
 removed or trivialized assertions, changed expectations, newly skipped tests,
-removed error checks, removed `match` arms. Structural, through each
-language's own parser or tokenizer, for all seven languages.
+removed error checks, removed `match` arms, and a new test that asserts a test
+double's own configured answer. Structural, through each language's own parser or
+tokenizer, for all seven languages.
 
 **Supplementary evidence**, neither of which changes the verdict:
 
-- **Mutation** (Rust) — does the suite notice a change to the code it covers?
+- **Mutation** (Rust and Python) — does the suite notice a change to the code it
+  covers?
 - **Coverage** (Rust) — of the lines this change added, how many did the tests
   run?
 
@@ -291,9 +326,11 @@ annotates pull requests, and an [MCP server](crates/witdiff-mcp) exposing
 | [Support matrix](docs/support-matrix.md) | What is verified per language, and what is not |
 | [Verification model](docs/verification-model.md) | What each status means, and why |
 | [Receipt format](docs/receipt.md) | Every field a consumer can rely on |
+| [Benchmark](docs/benchmark.md) | The adversarial corpus, and what it does *not* measure |
 | [Quickstart](docs/quickstart.md) | A first run, step by step |
 | [Roadmap](docs/roadmap.md) | What is done, and what is next |
 | [Architecture decisions](docs/decisions.md) | The ADRs behind the design |
+| [Release signing](docs/keys/README.md) | Verifying a download, and the key fingerprint |
 | [Working on WitDiff](AGENTS.md) | The engineering contract for contributors |
 
 ## Principles
