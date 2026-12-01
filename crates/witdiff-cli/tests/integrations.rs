@@ -92,6 +92,41 @@ fn skills() -> Vec<(String, PathBuf)> {
     found
 }
 
+/// The `PATH` a fixture installer should run with: the POSIX utilities the
+/// script needs, plus an optional directory of stub harnesses.
+///
+/// The stub directory is the point of these tests — it holds fake `claude`,
+/// `opencode` and `pi` executables so detection can be exercised without the
+/// real ones — but the installer also needs `dirname`, `mkdir` and `cp`.
+///
+/// Unix names those directories outright. Windows has no `/usr/bin`; the
+/// utilities come from the `sh` that runs the script, so the directory holding
+/// that `sh` is used instead. Measured on the Windows CI job: a hardcoded POSIX
+/// `PATH` left the installer unable to find `dirname`, and it exited non-zero
+/// with nothing on stderr, which read as "installer failed" rather than as a
+/// platform assumption.
+fn fixture_path(stub: Option<&std::path::Path>) -> String {
+    let mut directories: Vec<String> = Vec::new();
+
+    #[cfg(unix)]
+    directories.extend(["/usr/bin".to_owned(), "/bin".to_owned()]);
+
+    #[cfg(windows)]
+    if let Ok(parent) = std::env::var("PATH") {
+        for directory in parent.split(';') {
+            if !directory.is_empty() && std::path::Path::new(directory).join("sh.exe").is_file() {
+                directories.push(directory.to_owned());
+            }
+        }
+    }
+
+    if let Some(stub) = stub {
+        directories.push(stub.display().to_string());
+    }
+
+    directories.join(if cfg!(windows) { ";" } else { ":" })
+}
+
 #[test]
 fn every_harness_ships_a_skill() {
     let found = skills();
@@ -619,7 +654,7 @@ fn the_integrations_installer_copies_only_present_harnesses() {
     // System tools must stay on PATH: the script needs `dirname` and `mktemp`
     // before it reaches any harness check, and a PATH of only the stub made it
     // fail with "dirname: command not found" rather than exercising detection.
-    let path = format!("/usr/bin:/bin:{}", bin.display());
+    let path = fixture_path(Some(&bin));
     let output = std::process::Command::new("sh")
         .arg("-c")
         .arg(format!("sh {} .", dir.join("install.sh").display()))
@@ -669,7 +704,7 @@ fn an_empty_path_installs_every_harness() {
         .arg("-c")
         .arg(format!("sh {} .", dir.join("install.sh").display()))
         .current_dir(project.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", fixture_path(None))
         .env_remove("WITDIFF_INSTALL_ALL")
         .output()
         .expect("run the installer");
@@ -704,7 +739,7 @@ fn uninstall_ignores_harness_detection() {
             .arg("-c")
             .arg(format!("sh {} {args}", script.display()))
             .current_dir(project.path())
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", fixture_path(None))
             .output()
             .expect("run the installer")
     };
@@ -714,7 +749,7 @@ fn uninstall_ignores_harness_detection() {
         .arg("-c")
         .arg(format!("sh {} .", script.display()))
         .current_dir(project.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", fixture_path(None))
         .env("WITDIFF_INSTALL_ALL", "1")
         .output()
         .expect("install")
@@ -819,7 +854,7 @@ fn the_piped_help_prints_usage_without_downloading() {
         // Any leftover state that would reach the network must not matter:
         // usage has to be handled before the download block runs.
         .env_remove("WITDIFF_INSTALL_ALL")
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", fixture_path(None))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
