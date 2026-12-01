@@ -92,3 +92,26 @@ than an unsigned one.
 The signing key must be able to sign, and the published public key must match it.
 A mismatch fails the job at the verification step rather than publishing a
 signature the project's own key cannot check.
+## The key this project uses
+
+```text
+fingerprint: E9AA806C848DFA4BD0FB94070A9655D672291867
+algorithm:   ed25519 (sign only)
+created:     2026-12-01
+expires:     2028-11-30
+uid:         WitDiff Release <releases@users.noreply.github.com>
+```
+
+Compare this fingerprint against what `gpg --import docs/keys/release.asc`
+reports before trusting a signature. A signature that verifies against a *different*
+fingerprint is not a WitDiff release.
+
+The key expires on 2028-11-30. Before then, extend it and re-export:
+
+```bash
+gpg --quick-set-expire E9AA806C848DFA4BD0FB94070A9655D672291867 2y
+gpg --armor --export E9AA806C848DFA4BD0FB94070A9655D672291867 > docs/keys/release.asc
+```
+
+An expired key still verifies old releases, but `gpg` warns about it, so a
+lapsed expiry turns a good release into a confusing one.
