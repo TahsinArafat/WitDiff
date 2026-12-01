@@ -193,13 +193,71 @@ jobs:
           esac
           echo "tag=$tag"
 
+      # A checksum proves the archive did not change after this file was
+      # written. It does not prove who wrote it: both travel through the same
+      # channel, so a compromised release can replace them together. A detached
+      # signature over SHA256SUMS binds it to a key the operator holds, which is
+      # the half the checksum cannot provide.
+      #
+      # The key is supplied as a secret and never created or stored here, the
+      # same rule receipts follow (ADR-0022). Signing is skipped loudly rather
+      # than silently when no key is configured — but a *stable* tag refuses to
+      # publish unsigned, because an unsigned v1.0.0 is exactly what this step
+      # exists to prevent.
+      - name: Sign the checksums
+        id: sign
+        run: |
+          set -euo pipefail
+          # The publish step lists its files explicitly and refuses unmatched
+          # ones, so the signature is added to the list only when it exists.
+          # Appending unconditionally would fail every unsigned prerelease.
+          files='artifacts/*.tar.gz
+          artifacts/*.zip
+          artifacts/SHA256SUMS'
+          key="${{ secrets.RELEASE_GPG_PRIVATE_KEY }}"
+          if [ -z "$key" ]; then
+            if [ "${{ steps.channel.outputs.prerelease }}" = "true" ]; then
+              echo "::warning::RELEASE_GPG_PRIVATE_KEY is not configured; publishing SHA256SUMS without a signature. A prerelease may be unsigned; a stable tag may not."
+              echo "signed=false" >> "$GITHUB_OUTPUT"
+              echo "files<<EOF" >> "$GITHUB_OUTPUT"
+              echo "$files" >> "$GITHUB_OUTPUT"
+              echo "EOF" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::RELEASE_GPG_PRIVATE_KEY is not configured; refusing to publish a stable release without a signature over SHA256SUMS"
+            exit 1
+          fi
+
+          # Imported into a throwaway GNUPGHOME so the key never touches the
+          # runner's own keyring and nothing persists after the job.
+          export GNUPGHOME="$(mktemp -d)"
+          echo "$key" | gpg --batch --import
+          fingerprint="$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/{print $10; exit}')"
+          test -n "$fingerprint" || { echo "::error::the imported key has no fingerprint"; exit 1; }
+          echo "signing with $fingerprint"
+
+          echo "${{ secrets.RELEASE_GPG_PASSPHRASE }}" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 --armor --detach-sign --output artifacts/SHA256SUMS.asc artifacts/SHA256SUMS
+
+          # A signature nobody verifies is decoration. When the matching public
+          # key is committed, this job checks its own work before publishing.
+          if [ -f docs/keys/release.asc ]; then
+            gpg --batch --import docs/keys/release.asc
+            gpg --batch --verify artifacts/SHA256SUMS.asc artifacts/SHA256SUMS
+            echo "signature verified against docs/keys/release.asc"
+          else
+            echo "::warning::docs/keys/release.asc is absent, so this job could not verify its own signature. Commit the public key so releases are checkable."
+          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "files<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$files" >> "$GITHUB_OUTPUT"
+          echo "artifacts/SHA256SUMS.asc" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/*.tar.gz
-            artifacts/*.zip
-            artifacts/SHA256SUMS
+          files: ${{ steps.sign.outputs.files }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           prerelease: ${{ steps.channel.outputs.prerelease }}
