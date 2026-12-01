@@ -458,6 +458,12 @@ mod tests {
     /// tree that links outside itself copies "successfully" and then dies in the
     /// base run with ERR_MODULE_NOT_FOUND while the receipt says the
     /// dependencies were reused. The dead links must be named in a note.
+    ///
+    /// Unix-gated: it creates a symlink through `std::os::unix`, which does not
+    /// exist on Windows. There the OS requires a privilege the test process does
+    /// not reliably hold, so the property is not expressible rather than merely
+    /// inconvenient.
+    #[cfg(unix)]
     #[test]
     fn a_copy_with_dangling_links_is_reported_not_silent() {
         let workspace = tempfile::TempDir::new().unwrap();
@@ -493,6 +499,9 @@ mod tests {
     /// The common pnpm layout — relative links into `.pnpm/` inside the copied
     /// tree — must NOT be reported as broken, or every pnpm user gets a false
     /// alarm on a copy that works. Measured: that farm resolves after copy.
+    ///
+    /// Unix-gated for the same reason as the dangling-link case above.
+    #[cfg(unix)]
     #[test]
     fn a_farm_with_relative_links_is_not_reported_as_broken() {
         let workspace = tempfile::TempDir::new().unwrap();

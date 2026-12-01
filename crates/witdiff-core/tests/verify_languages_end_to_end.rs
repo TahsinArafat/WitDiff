@@ -19,6 +19,14 @@
 //! ```text
 //! cargo test --workspace --all-features -- --ignored --test-threads=1
 //! ```
+//!
+//! Unix-only: the fixtures install dependencies by copying a `vendor/` or
+//! `node_modules/` tree and preserving its symlinks and file modes, which needs
+//! `std::os::unix`. Ungated, that stops this file compiling against the
+//! `x86_64-pc-windows-msvc` release target — the failure the Windows CI job is
+//! there to catch.
+
+#![cfg(unix)]
 
 use std::{
     fs,

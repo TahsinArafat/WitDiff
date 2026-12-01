@@ -1,5 +1,13 @@
 //! Trusted-policy mode: security-relevant configuration comes from the base
 //! revision, so a candidate cannot weaken its own verification.
+//!
+//! Unix-only: every fixture here runs its suite through a `sh` script, which
+//! does not exist on Windows. Bounding the whole file is honest about that
+//! rather than disabling half of it per function — and an ungated Unix API
+//! stops the file compiling against the `x86_64-pc-windows-msvc` release target
+//! at all, which is exactly what the Windows CI job exists to catch.
+
+#![cfg(unix)]
 
 use std::fs;
 use std::path::Path;

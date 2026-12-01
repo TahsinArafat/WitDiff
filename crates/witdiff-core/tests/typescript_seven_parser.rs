@@ -19,6 +19,39 @@ use std::{fs, path::Path, process::Command};
 
 use witdiff_core::jsanalysis::{analyze_javascript_test_change, JsToolchain};
 
+/// Make `link` point at the directory `source`.
+///
+/// A symlink is what these fixtures want: resolution follows it and the
+/// package's own `exports` map survives, which is the whole point. On Unix that
+/// is `symlink`. On Windows a directory symlink needs a privilege the test
+/// process does not hold, so the tree is copied instead — same resolution
+/// semantics for `require.resolve`, no elevation required.
+#[cfg(unix)]
+fn link_dir(source: &Path, link: &Path) {
+    if let Err(error) = std::os::unix::fs::symlink(source, link) {
+        panic!("symlink {}: {error}", link.display());
+    }
+}
+
+#[cfg(not(unix))]
+fn link_dir(source: &Path, link: &Path) {
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let destination = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_tree(&entry.path(), &destination)?;
+            } else {
+                fs::copy(entry.path(), &destination)?;
+            }
+        }
+        Ok(())
+    }
+    copy_tree(source, link)
+        .unwrap_or_else(|error| panic!("copy {} to {}: {error}", source.display(), link.display()));
+}
+
 /// The repository root, which is where `npm install` put the parsers.
 fn repo_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -62,9 +95,7 @@ fn typescript_seven_project() -> Option<tempfile::TempDir> {
     // `exports` map, which is the whole point of the test. `require.resolve`
     // resolves the real path, so the aliased directory name never leaks into
     // resolution.
-    if let Err(error) = std::os::unix::fs::symlink(&source, &target) {
-        panic!("symlink typescript-7: {error}");
-    }
+    link_dir(&source, &target);
     Some(dir)
 }
 
@@ -172,9 +203,7 @@ fn a_rejected_typescript_does_not_block_acorn() {
         return;
     }
     let modules = dir.path().join("node_modules");
-    if let Err(error) = std::os::unix::fs::symlink(&acorn, modules.join("acorn")) {
-        panic!("symlink acorn: {error}");
-    }
+    link_dir(&acorn, &modules.join("acorn"));
     let Some(toolchain) = toolchain_for(dir.path()) else {
         return;
     };
