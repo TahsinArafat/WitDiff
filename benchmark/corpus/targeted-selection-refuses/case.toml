@@ -6,7 +6,7 @@
 # not being cargo (ADR-0032).
 name = "targeted selection refuses and names the framework"
 language = "python"
-requires = ["python3"]
+requires = ["python3 -m pytest"]
 
 [ground_truth]
 status = "verified"

@@ -5,7 +5,7 @@
 # cannot quietly become a Rust-only regression suite.
 name = "a vacuous pytest assertion cannot prove a fix"
 language = "python"
-requires = ["python3"]
+requires = ["python3 -m pytest"]
 
 [ground_truth]
 status = "not_verified"

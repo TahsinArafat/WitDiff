@@ -190,6 +190,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # The corpus's Python cases run `python3 -m pytest`. Without this the
+      # interpreter exists and the runner does not, so each case *ran* and
+      # reported `head_tests_failed` — a missing dependency wearing the costume
+      # of a verification defect. The cases now name `pytest` in `requires`, so
+      # a platform without it skips rather than misreports; installing it keeps
+      # them actually running, which is the point of the job.
+      - name: Install pytest
+        run: python3 -m pip install --quiet pytest
       # `php_analysis` tests are plain `#[test]` and need a real interpreter,
       # so a platform without one fails rather than skips.
       - uses: shivammathur/setup-php@v2

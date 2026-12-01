@@ -7,7 +7,7 @@
 # already earned.
 name = "mutation runs for Python"
 language = "python"
-requires = ["python3"]
+requires = ["python3 -m pytest"]
 
 [ground_truth]
 status = "verified"

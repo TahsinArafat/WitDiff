@@ -6,7 +6,7 @@
 # pass the unit tests and do nothing in the field.
 name = "a Python double's configured answer is not evidence"
 language = "python"
-requires = ["python3"]
+requires = ["python3 -m pytest"]
 
 [ground_truth]
 status = "not_verified"

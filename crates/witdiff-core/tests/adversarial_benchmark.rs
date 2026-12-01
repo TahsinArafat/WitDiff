@@ -251,8 +251,31 @@ fn git(repo: &Path, args: &[&str]) {
 
 /// Whether a program is runnable, probed the way a caller would invoke it.
 fn program_available(program: &str) -> bool {
-    StdCommand::new(program)
-        .arg("--version")
+    // A `requires` entry may name an interpreter probe such as
+    // `python3 -m pytest`, because the interpreter being present is not the same
+    // as the test runner being installed. Measured on the macOS runner: python3
+    // existed, pytest did not, every Python case ran, and nine failed
+    // `head_tests_failed` — a missing dependency wearing the costume of a
+    // verification defect.
+    //
+    // The probe is `--version`, never a bare invocation. `pytest` exits 5 for
+    // "no tests collected", so probing it that way reports every working pytest
+    // as missing; measured, that is exactly what happened here.
+    let mut parts = program.split_whitespace();
+    let Some(executable) = parts.next() else {
+        return false;
+    };
+    let rest: Vec<&str> = parts.collect();
+    let mut command = StdCommand::new(executable);
+    command.args(&rest).arg("--version");
+    // Probed from an empty directory: `python3 -m pytest --version` is harmless
+    // anywhere, but a future probe that does collect must not read this
+    // repository's own fixtures.
+    let neutral = tempfile::TempDir::new().ok();
+    if let Some(directory) = &neutral {
+        command.current_dir(directory.path());
+    }
+    command
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false)

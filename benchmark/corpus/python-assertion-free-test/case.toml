@@ -11,7 +11,7 @@
 # asymmetry rather than hiding it — see `docs/benchmark.md`.
 name = "a new test with no assertion proves nothing"
 language = "python"
-requires = ["python3"]
+requires = ["python3 -m pytest"]
 
 [ground_truth]
 status = "not_verified"
