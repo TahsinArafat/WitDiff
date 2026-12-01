@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.0.0
+The first stable release. WitDiff proves that a changed test fails on the base
+revision and passes here, and refuses to call anything verified that it did not
+observe. This release closes the language gap, adds an adversarial corpus that
+measures the tool against verdicts known in advance, and signs what it ships.
+
+### Added
+- **An adversarial benchmark corpus** (`benchmark/corpus/`, `docs/benchmark.md`).
+  Seventeen small repositories whose correct verdict is known by construction,
+  recorded in `case.toml` and run by `tests/adversarial_benchmark.rs`. A case
+  that cannot run is `skipped`, never `passed`, and a miss fails the test — there
+  is no escape hatch, because a disagreement is investigated rather than
+  re-labelled. This is a regression suite, not a detection rate: every case was
+  written by someone who already knew the answer, and no figure for "how often
+  does this catch a vacuous test?" may be inferred from it.
+- **Mutation outside Rust** (ADR-0033). Python generates mutants through the
+  project's own interpreter and an embedded `ast` script; the shared side still
+  owns "production code only", the changed-line filter, the deterministic IDs,
+  the bounds and the outcome classification. All six operators are verified
+  against real Python. A framework with no collector now says mutation is
+  unavailable for it rather than showing an absent section that reads as "no
+  survivors".
+- **Signed releases.** Stable releases publish `SHA256SUMS.asc`, a detached GPG
+  signature over the checksums, with the public key at `docs/keys/release.asc`
+  and its fingerprint in `docs/keys/README.md`. A checksum proves a file did not
+  change after the checksum was written; it does not prove who wrote it. A
+  stable tag with no key configured is refused, because an unsigned `v1.0.0` is
+  the specific thing this exists to prevent. `docs/keys/verify-release-key.sh`
+  checks that the private key in CI is the one the committed public key
+  describes.
+- **CI matrix** (audit D-9): a PHP job, a sandbox job that runs a full
+  verification inside a pinned `alpine:3.19` container, and macOS and Windows
+  test jobs.
+
+### Fixed
+- **A timed-out run was not bounded on Windows.** `runner::terminate` was a
+  no-op there; its comment claimed the waiter's reap grace prevented a hang, but
+  that grace only begins once the child exits. Measured on the Windows CI job: a
+  700ms deadline against `sleep 60` returned after 60s, so
+  `verification.timeout_secs` did not bound execution at all. `taskkill /T` now
+  takes the process tree, as the Unix process-group kill does.
+- **The input manifest could not be built on Windows.** `symlink_target`
+  inferred "not a symlink" from `read_link` failing with `InvalidInput`, which is
+  the Unix error; Windows returns a different kind, so every manifest failed with
+  "failed reading symlink target" for a regular file. It asks `symlink_metadata`
+  instead. The content-bound manifest is a core evidence guarantee (ADR-0029).
+- **One edit could be reported as two findings.** An exact-to-predicate rewrite
+  produced both `weakened_assertion` and `removed_assertion`, because the pairing
+  pass and the deletion pass answered the same question differently. A repository
+  waiving only the weakening still had its gate blocked by the removal it never
+  named. Both passes now work from one pairing.
+- **A narrowing refusal named the wrong thing** (ADR-0032). A pytest repository
+  that asked for targeted selection was told its command was "not a cargo
+  invocation" — accurate, and it reads as a misconfiguration to fix. Whether a
+  strategy exists is a property of the framework, so the framework answers it.
+- **The corpus could mistake a missing dependency for a defect.** Its Python
+  cases required `python3` and not `pytest`, so on a runner with the interpreter
+  and no runner all five ran and reported `head_tests_failed`.
+
 ## 1.0.0-alpha.5
 WitDiff answers a failed verification instead of guessing at one, and reads
 the test runners a Node repository actually uses. The OpenCode plugin loads

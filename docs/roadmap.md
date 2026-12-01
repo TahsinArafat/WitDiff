@@ -255,10 +255,13 @@ quietly omitted.
       `docs/benchmark.md`) is shipped and is *not* this: its ground truth is
       known by construction, which makes it a regression suite rather than a
       sample.
-- [ ] **Exercise the release pipeline with a stable tag.** Every release so far
-      is a pre-release, and the publish job has twice been cancelled while
-      queued on macOS and Windows runners. A stable `v1.0.0` should be cut only
-      once a second and third release have gone through cleanly.
+- [x] **Exercise the release pipeline with a stable tag.** The gate was three
+      clean releases: `v1.0.0-alpha.3`, `.4` and `.5` all published
+      successfully, after the earlier cancellations on queued macOS and Windows
+      runners. `v1.0.0` is the first stable tag. The publish job's own
+      cancellation risk is bounded rather than removed — `timeout-minutes` caps
+      a job that *runs*, and a runner that never schedules still has to be
+      cancelled from outside.
 - [x] **Run one verification inside `sandbox_image` end to end.** A full
       red/green verification (head, base control, transplant, base experiment)
       now runs inside a pinned `alpine:3.19` container in
