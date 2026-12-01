@@ -454,16 +454,27 @@ impl GitRepo {
 
     /// A symlink's target text, or `None` when the path is not a symlink.
     pub fn symlink_target(&self, relative: &str) -> Result<Option<Vec<u8>>> {
-        match fs::read_link(self.root.join(relative)) {
-            Ok(target) => Ok(Some(target.to_string_lossy().into_owned().into_bytes())),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
-                ) =>
-            {
-                Ok(None)
+        let path = self.root.join(relative);
+        // Ask the filesystem what the path is rather than inferring it from the
+        // error `read_link` returns for a non-link. That error is
+        // `InvalidInput` on Unix but a different kind on Windows, so every
+        // manifest failed there with "failed reading symlink target" for a
+        // regular file — measured on the Windows CI job, the first thing to run
+        // this code on a non-Unix target.
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.file_type().is_symlink() => return Ok(None),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed reading symlink target for {relative}"))
             }
+        }
+        match fs::read_link(&path) {
+            Ok(target) => Ok(Some(target.to_string_lossy().into_owned().into_bytes())),
+            // The link can vanish between the two calls; for a manifest that is
+            // the same answer as "not a link".
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => {
                 Err(error).with_context(|| format!("failed reading symlink target for {relative}"))
             }
