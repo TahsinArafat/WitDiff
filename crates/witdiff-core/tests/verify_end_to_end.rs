@@ -97,7 +97,14 @@ impl Fixture {
         fs::create_dir_all(&cargo_dir).expect("cargo dir");
         fs::write(
             cargo_dir.join("config.toml"),
-            format!("[build]\ntarget-dir = \"{}\"\n", target_dir.display()),
+            format!(
+                "[build]\ntarget-dir = \"{}\"\n",
+                // Forward slashes: a Windows path carries backslashes,
+                // which are illegal unescaped inside a TOML string. Cargo
+                // accepts either separator, and `cargo generate-lockfile`
+                // fails with "could not load Cargo configuration" otherwise.
+                target_dir.display().to_string().replace('\\', "/")
+            ),
         )
         .expect("place cargo config");
         fs::write(root.join(".gitignore"), "target/\n").expect("gitignore");
