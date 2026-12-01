@@ -72,6 +72,11 @@ jobs:
       #
       # `--test-threads=1` because several fixtures write into a shared
       # temporary tool directory.
+      #
+      # This also runs the adversarial benchmark corpus
+      # (`tests/adversarial_benchmark.rs`), which is `#[ignore]`d for the same
+      # reason. The corpus is the only executable answer to "does WitDiff reach
+      # the verdict a change deserves?"; see `docs/benchmark.md`.
       - name: Test against real toolchains
         run: cargo test --workspace --all-features -- --ignored --test-threads=1
 
@@ -105,3 +110,94 @@ jobs:
           # extension directory; this points it at the directory just populated.
           WITDIFF_JUNIT_JARS: /home/runner/junit
         run: cargo test -p witdiff-core --test verify_languages_end_to_end -- --ignored --test-threads=1 java_reaches
+
+  # PHP is the one supported language with no toolchain on the runners this
+  # repository needs, so its proof gets its own job rather than being left to
+  # whatever the image happens to ship (roadmap M9, audit D-9).
+  #
+  # One Composer install serves both entry points the tests look for:
+  # `vendor/bin/phpunit` is a PHP script, so it satisfies `WITDIFF_PHPUNIT`
+  # (invoked as `php <file>`) and the `vendor/` tree satisfies
+  # `WITDIFF_PHPUNIT_VENDOR` (the base worktree needs a real autoloader).
+  php:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer
+      - name: Install a real PHPUnit
+        run: |
+          mkdir -p /tmp/phpunitfx
+          printf '{"require-dev":{"phpunit/phpunit":"^10.5"}}\n' > /tmp/phpunitfx/composer.json
+          composer --working-dir=/tmp/phpunitfx install --no-interaction --no-progress
+          php /tmp/phpunitfx/vendor/bin/phpunit --version
+
+      # The structural tests and the end-to-end proof both skip without these,
+      # and a skipped test looks exactly like a passing one — which is how the
+      # PHP row stayed unverified in CI for so long.
+      #
+      # `php_analysis` is deliberately run WITHOUT `--ignored`: its tests are
+      # plain `#[test]`, so `--ignored` selects nothing and the step reports
+      # `0 passed` — a green run that exercised nothing, which is the exact
+      # failure this repository exists to catch. The end-to-end proof is the
+      # `#[ignore]`d one and needs the flag.
+      - name: Test PHP against a real PHPUnit
+        env:
+          WITDIFF_PHPUNIT: /tmp/phpunitfx/vendor/bin/phpunit
+          WITDIFF_PHPUNIT_VENDOR: /tmp/phpunitfx/vendor
+        run: |
+          cargo test -p witdiff-core --test php_analysis -- --test-threads=1
+          cargo test -p witdiff-core --test verify_languages_end_to_end -- --ignored --test-threads=1 php
+
+  # A full red/green verification inside a pinned container
+  # (`tests/sandbox_end_to_end.rs`, audit D-9). The image is pulled explicitly
+  # because the test runs with the network off and treats a missing image as
+  # "skip" — so a runner without it would report green having proved nothing.
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pull the pinned sandbox image
+        run: docker pull alpine:3.19
+      - name: Test a full verification inside the sandbox
+        run: cargo test -p witdiff-core --test sandbox_end_to_end -- --ignored --test-threads=1
+
+  # The suite is portable, and this is what says so rather than assuming it
+  # (audit D-9). Only the non-ignored suite and the benchmark corpus run here:
+  # the `--ignored` suite needs every language toolchain, which is what the
+  # `rust`, `php` and `sandbox` jobs above are for.
+  #
+  # The corpus's Rust cases need nothing beyond Git and Cargo. Its Python cases
+  # declare `python3`, and a case whose toolchain is missing is reported
+  # `skipped` in the benchmark summary rather than counted as a pass — so a
+  # platform that cannot run them says so instead of quietly claiming success.
+  cross-platform:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # `php_analysis` tests are plain `#[test]` and need a real interpreter,
+      # so a platform without one fails rather than skips.
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --workspace --all-features
+      - name: Run the adversarial benchmark corpus
+        run: cargo test -p witdiff-core --test adversarial_benchmark -- --ignored --test-threads=1
