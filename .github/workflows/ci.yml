@@ -207,5 +207,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test --workspace --all-features
+      # `--nocapture` so the corpus's own summary reaches the log. Without it a
+      # green run prints nothing, and a corpus that *skipped* everything looks
+      # identical to one that proved everything — the distinction this job is
+      # there to preserve.
       - name: Run the adversarial benchmark corpus
-        run: cargo test -p witdiff-core --test adversarial_benchmark -- --ignored --test-threads=1
+        run: cargo test -p witdiff-core --test adversarial_benchmark -- --ignored --test-threads=1 --nocapture
