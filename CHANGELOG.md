@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.1
+
+### Added
+- A `trusted-policy` input for the reusable GitHub Actions workflow. Opt in
+  after committing `witdiff.toml` on the target branch. The MCP tool advertises
+  the equivalent `trusted_policy` option.
+
+### Fixed
+- The CLI and MCP now apply the same resolved policy to their final gate
+  decision. In trusted mode that is the base revision's policy. The receipt
+  schema is unchanged.
+- The reusable workflow checks out the verifier beside the candidate and
+  uploads the receipt from outside it. Its final step distinguishes a failed
+  gate from a tool error.
+- Uninstall removes only unchanged agent files recorded by the installer.
+  Manually placed, edited, or old unrecorded integrations stay in place.
+- Multi-suite JUnit reports count every test once and report the actual
+  failing test name.
+- The default installer selects the latest stable release and preserves an
+  existing prerelease. `doctor` points to the exact update on the installed
+  channel.
+- The Mac instructions distinguish native Apple Silicon binaries from Intel
+  source builds.
+
 ## 1.0.0
 The first stable release. WitDiff proves that a changed test fails on the base
 revision and passes here, and refuses to call anything verified that it did not

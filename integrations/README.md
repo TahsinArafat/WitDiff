@@ -122,7 +122,7 @@ pi install ./integrations/pi
 Or from git once tagged:
 
 ```bash
-pi install git:github.com/TahsinArafat/WitDiff@v1.0.0
+pi install git:github.com/TahsinArafat/WitDiff@v1.0.1
 ```
 
 The package declares its skill under the `pi` key in `package.json`, so Pi

@@ -97,7 +97,7 @@ who published the archive.
 
 ```bash
 # Through the same one-liner — no repository needed.
-curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --version v1.0.0
+curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --version v1.0.1
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --to /usr/local/bin
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --force
 ```
@@ -127,7 +127,7 @@ Silence it with `WITDIFF_NO_UPDATE_CHECK=1`, or by setting `check = false` under
 zip and verify it directly:
 
 ```powershell
-$V = "1.0.0"
+$V = "1.0.1"
 $u = "https://github.com/TahsinArafat/WitDiff/releases/download/v$V"
 Invoke-WebRequest "$u/witdiff-x86_64-pc-windows-msvc.zip" -OutFile witdiff.zip
 Invoke-WebRequest "$u/SHA256SUMS" -OutFile SHA256SUMS
@@ -150,7 +150,7 @@ Write-Host "Installed to $dest. Restart your terminal, then run: witdiff doctor"
 **From source**, needing Rust 1.88 or newer:
 
 ```bash
-cargo install --locked --git https://github.com/TahsinArafat/WitDiff --tag v1.0.0 witdiff
+cargo install --locked --git https://github.com/TahsinArafat/WitDiff --tag v1.0.1 witdiff
 ```
 
 **Every published platform:**
@@ -341,8 +341,9 @@ Each one carries the same rule: run the tool, quote the receipt, and never
 present a failed gate as success.
 
 Also available: a [GitHub Actions workflow](.github/workflows/witdiff.yml) that
-annotates pull requests, and an [MCP server](crates/witdiff-mcp) exposing
-`inspect`, `verify` and `receipt` over stdio.
+annotates pull requests, with [an opt-in base-owned policy](docs/quickstart.md#use-a-base-owned-policy-in-ci),
+and an [MCP server](crates/witdiff-mcp) exposing `inspect`, `verify` and
+`receipt` over stdio.
 
 ## Documentation
 
