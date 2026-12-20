@@ -71,7 +71,7 @@ else is required to get a verdict.
 <details>
 <summary><strong>Why it is safe to pipe into <code>sh</code></strong>, and the rest of the install detail</summary>
 
-The installer detects your platform, downloads the matching archive, **verifies
+The installer selects the latest **stable** release for your platform, **verifies
 it against the release's `SHA256SUMS`**, and installs to `~/.local/bin`. If the
 checksum does not match, nothing is installed. It never uses `sudo`; an
 unwritable destination is reported, not escalated.
@@ -93,7 +93,7 @@ See [`docs/keys/README.md`](docs/keys/README.md) for the full sequence, the
 fingerprint to compare against, and why a checksum alone does not authenticate
 who published the archive.
 
-**Options:**
+**Options:** Pin any published tag with `--version`, including a prerelease.
 
 ```bash
 # Through the same one-liner — no repository needed.
@@ -113,7 +113,8 @@ WitDiff will use, and whether that was read from a `witdiff.toml` (`ok`) or
 inferred from the repository (`inferred`) — an inferred classifier is a starting
 point to confirm, not a verified one. It does not install anything, and it never
 runs during `verify` — verification stays offline and a receipt always describes
-the tool that produced it. To take an update:
+the tool that produced it. For prereleases, use the exact tagged update command
+printed by `doctor`. To update a stable installation:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/install.sh | sh -s -- --force

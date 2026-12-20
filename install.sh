@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or remove the witdiff binary.
 #
-#   ./install.sh                 # install the latest, into ~/.local/bin
+#   ./install.sh                 # latest stable release, into ~/.local/bin
 #   ./install.sh --version v1.0.0
 #   ./install.sh --to /usr/local/bin
 #   ./install.sh --uninstall
@@ -32,7 +32,7 @@ Install or remove the witdiff binary.
 
 Usage: install.sh [options]
 
-  --version <tag>   Release tag to install (default: the latest release).
+  --version <tag>   Exact release tag, including a prerelease (default: latest stable).
   --to <dir>        Install directory (default: $HOME/.local/bin).
   --uninstall       Remove an installed witdiff and exit.
   --force           Reinstall even if the same version is already present.
@@ -44,8 +44,10 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version) VERSION="${2:-}"; shift 2 ;;
-    --to)      DEST="${2:-}"; shift 2 ;;
+    --version|--to)
+      [ -n "${2:-}" ] || { echo "error: $1 needs a value" >&2; exit 1; }
+      case "$1" in --version) VERSION=$2 ;; --to) DEST=$2 ;; esac
+      shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --force)   FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -128,9 +130,12 @@ verify() {
 
 # --- uninstall --------------------------------------------------------------
 installed_path() {
-  # Both the requested destination and the default are considered, so
-  # `--uninstall` finds a binary installed by an earlier run with `--to`.
-  if [ -n "$DEST" ] && [ -f "$DEST/witdiff" ]; then echo "$DEST/witdiff"; return; fi
+  # With --to, look only in the requested directory. Otherwise use the defaults.
+  if [ -n "$DEST" ]; then
+    # An explicit directory is the entire search scope, even if it is empty.
+    if [ -f "$DEST/witdiff" ]; then echo "$DEST/witdiff"; fi
+    return 0
+  fi
   if [ -f "$HOME/.local/bin/witdiff" ]; then echo "$HOME/.local/bin/witdiff"; return; fi
   if [ -f "/usr/local/bin/witdiff" ]; then echo "/usr/local/bin/witdiff"; return; fi
   if command -v witdiff >/dev/null 2>&1; then command -v witdiff; return; fi
@@ -140,8 +145,12 @@ installed_path() {
 if [ "$UNINSTALL" -eq 1 ]; then
   path=$(installed_path)
   if [ -z "$path" ]; then
-    echo "witdiff is not installed in any location this script knows about"
-    echo "(checked \$HOME/.local/bin and /usr/local/bin)"
+    if [ -n "$DEST" ]; then
+      echo "no witdiff binary at $DEST/witdiff; nothing removed"
+    else
+      echo "witdiff is not installed in any location this script knows about"
+      echo "(checked \$HOME/.local/bin and /usr/local/bin)"
+    fi
     exit 0
   fi
   # An explicit `--to` names the location, so it is known by definition. The
@@ -193,16 +202,31 @@ mkdir -p "$DEST" || { echo "error: cannot create $DEST" >&2; exit 1; }
   exit 1
 }
 
+current=""
+if [ -f "$DEST/witdiff" ]; then
+  current=$("$DEST/witdiff" --version 2>/dev/null | awk '{print $2}')
+  [ -n "$current" ] || current="unknown"
+fi
+
 if [ -z "$VERSION" ]; then
-  # Not /releases/latest: an alpha is a prerelease, and that endpoint skips
-  # those. Asking the API for the newest release of any kind is correct for
-  # both a prerelease and a full release.
-  VERSION=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases" \
-    | grep -m1 '"tag_name"' | sed 's/.*: *"//; s/".*//')
-  [ -n "$VERSION" ] || {
-    echo "error: could not determine the latest release; pass --version" >&2
+  case "${current%%+*}" in
+    *-*)
+      echo "installed prerelease: $current; nothing changed" >&2
+      echo "Use witdiff doctor for a same-channel update, or pass --version <tag> to choose a release." >&2
+      exit 1 ;;
+  esac
+  # GitHub redirects /releases/latest to the designated published, non-prerelease
+  # tag. Do not take the first item in /releases (it can be a beta), or fall
+  # back to it when there is no stable release. No JSON-parsing utility needed.
+  latest_url=$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null \
+    -w '%{url_effective}' "https://github.com/${REPO}/releases/latest") || latest_url=""
+  case "$latest_url" in
+    "https://github.com/${REPO}/releases/tag/"*) VERSION=${latest_url##*/} ;;
+  esac
+  if ! printf '%s\n' "$VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z.-]+)?$'; then
+    echo "error: no stable release resolved; pass --version <tag> to choose one explicitly" >&2
     exit 1
-  }
+  fi
 fi
 echo "version:  $VERSION"
 
@@ -215,9 +239,7 @@ echo "version:  $VERSION"
 # 1.0.0. The two versions are printed rather than ordered, because comparing
 # them portably is a separate problem and "1.0.0-alpha.5 -> 1.0.0" is
 # unambiguous without it.
-if [ -f "$DEST/witdiff" ]; then
-  current=$("$DEST/witdiff" --version 2>/dev/null | awk '{print $2}')
-  [ -n "$current" ] || current="unknown"
+if [ -n "$current" ]; then
   if [ "$current" = "${VERSION#v}" ]; then
     if [ "$FORCE" -eq 0 ]; then
       echo "already up to date: $current"

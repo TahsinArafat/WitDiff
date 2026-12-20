@@ -29,10 +29,11 @@ during verification.
   network.
 - It **prints a line at most**. It does not download, does not replace the
   binary, and does not prompt. The notice gives the full `curl ... | sh -s --
-  --force` command, so it can be pasted by someone who has only the binary.
+  --force --version <tag>` command, so it can be pasted by someone who has only the binary.
 - Every failure is silent. No network, no `curl`, a timeout, malformed JSON,
   an unparseable tag: each returns "unavailable" and prints nothing.
-- Answers are cached for 24 hours under `$XDG_CACHE_HOME/witdiff/update-check`,
+- Answers are cached separately for 24 hours under `$XDG_CACHE_HOME/witdiff/`
+  (`update-check-stable` or `update-check-prerelease`),
   never inside a repository, because a file written into the working tree
   changes the workspace fingerprint and would invalidate the run's own evidence.
 - Two explicit opt-outs: `WITDIFF_NO_UPDATE_CHECK=1` in the environment, or
@@ -41,7 +42,9 @@ during verification.
   else's.
 - The **channel is inherited**: a pre-release install is offered pre-releases, a
   stable install is offered stable releases. Moving a user off the channel they
-  chose is not a courtesy.
+  chose is not a courtesy. The notice pins its exact offered tag. The bare
+  installer defaults to the latest published stable release and leaves an
+  existing prerelease alone unless an exact `--version` is requested.
 
 ## Consequences
 
@@ -49,10 +52,9 @@ during verification.
 `curl` on `PATH`, and makes no network call.
 
 **Version comparison is not string comparison.** `1.0.0-alpha.10` must sort
-after `1.0.0-alpha.9`, or update offers would stop at the ninth alpha. The key
-is `(major, minor, patch, channel_rank, prerelease_number)` where channel rank
-is 0 for a pre-release and 1 for a release, so a full release outranks its own
-alpha.
+after `1.0.0-alpha.9`, or update offers would stop at the ninth alpha. The updater
+uses SemVer precedence (including alpha/beta/rc identifiers); build metadata does
+not constitute an update.
 
 **The first implementation of that key was backwards.** It ranked a release 0
 and a pre-release 1, which made `1.0.0` sort *older* than `1.0.0-alpha.3`. The
@@ -71,7 +73,7 @@ same defect — `To remove: install.sh --uninstall` — and now prints the URL f
 when it was piped in rather than invoked from a file. Asserted as a property:
 no token containing `.sh` may appear outside an absolute URL.
 
-**No new dependency.** The check shells out to `curl`, which `install.sh`
+**No HTTP dependency.** The check shells out to `curl`, which `install.sh`
 already requires. Adding a TLS stack to the binary for a courtesy notice would
 enlarge the dependency surface of a tool whose value is that it has almost none
 (16 workspace dependencies, none an HTTP client).

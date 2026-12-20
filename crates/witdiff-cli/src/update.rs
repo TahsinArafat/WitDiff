@@ -31,6 +31,7 @@
 //!   stable install is offered stable updates. Upgrading a user off the channel
 //!   they chose is not a courtesy.
 
+use semver::Version;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -90,11 +91,15 @@ pub fn check(project_root: &Path, installed: &str) -> Notice {
     if disabled(project_root) {
         return Notice::Unavailable;
     }
-    let cache = cache_path();
-    if let Some(cached) = read_cache(&cache) {
+    let Some(version) = version(installed) else {
+        return Notice::Unavailable;
+    };
+    let prerelease = !version.pre.is_empty();
+    let cache = cache_path(prerelease);
+    if let Some(cached) = read_cache(&cache).filter(|tag| matches_channel(tag, prerelease)) {
         return classify(installed, &cached);
     }
-    let Some(latest) = fetch_latest(installed) else {
+    let Some(latest) = fetch_latest(prerelease) else {
         return Notice::Unavailable;
     };
     write_cache(&cache, &latest);
@@ -108,61 +113,24 @@ pub fn check(project_root: &Path, installed: &str) -> Notice {
 /// comparison would call the tenth alpha older than the ninth and quietly stop
 /// offering updates at alpha.9.
 fn classify(installed: &str, latest: &str) -> Notice {
-    let installed = installed.trim_start_matches('v');
-    let latest = latest.trim_start_matches('v');
-    if !is_parseable(installed) || !is_parseable(latest) {
+    let (Some(installed), Some(latest)) = (version(installed), version(latest)) else {
         return Notice::Unavailable;
-    }
-    if version_key(installed) >= version_key(latest) {
+    };
+    if !installed.cmp_precedence(&latest).is_lt() {
         return Notice::Current;
     }
     Notice::Available {
-        installed: installed.to_owned(),
-        latest: latest.to_owned(),
+        installed: installed.to_string(),
+        latest: latest.to_string(),
     }
 }
 
-/// A sortable key for a version, including its pre-release identifier.
-///
-/// `(major, minor, patch, channel_rank, prerelease_number)`, where channel rank
-/// is 0 for a pre-release and 1 for a release so a full release outranks its own
-/// alpha.
-///
-/// An earlier version ranked a release 0 and a pre-release 1, which made `1.0.0`
-/// sort *older* than `1.0.0-alpha.3`. The direction matters: the reverse would
-/// tell every alpha user they were up to date on the day `v1.0.0` shipped.
-/// Caught by the tests, not by reading.
-fn version_key(version: &str) -> (u64, u64, u64, u8, u64) {
-    let (core, pre) = match version.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (version, None),
-    };
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
-    let major = parts.next().unwrap_or(0);
-    let minor = parts.next().unwrap_or(0);
-    let patch = parts.next().unwrap_or(0);
-    match pre {
-        Some(pre) if !pre.is_empty() => {
-            let number = pre
-                .rsplit('.')
-                .next()
-                .and_then(|last| last.parse::<u64>().ok())
-                .unwrap_or(0);
-            (major, minor, patch, 0, number)
-        }
-        _ => (major, minor, patch, 1, 0),
-    }
+fn version(tag: &str) -> Option<Version> {
+    Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
 }
 
-/// Whether a version string is one this module can reason about.
-///
-/// A tag that does not begin with digits is not compared at all. Treating an
-/// unparseable string as `0.0.0` would make `witdiff doctor` announce an update
-/// to anyone whose version contained a typo.
-fn is_parseable(version: &str) -> bool {
-    let core = version.split('-').next().unwrap_or_default();
-    let head = core.split('.').next().unwrap_or_default();
-    !head.is_empty() && head.chars().all(|c| c.is_ascii_digit())
+fn matches_channel(tag: &str, prerelease: bool) -> bool {
+    version(tag).is_some_and(|v| v.pre.is_empty() != prerelease)
 }
 
 /// Read the newest release tag on the channel `installed` is on.
@@ -170,10 +138,7 @@ fn is_parseable(version: &str) -> bool {
 /// `curl` rather than an HTTP client crate: the installer already requires it,
 /// and adding a TLS stack to the binary for a courtesy notice would enlarge the
 /// dependency surface of a tool whose value is that it has almost none.
-fn fetch_latest(installed: &str) -> Option<String> {
-    let installed = installed.trim_start_matches('v');
-    let wants_prerelease = installed.contains('-');
-
+fn fetch_latest(wants_prerelease: bool) -> Option<String> {
     // `gh` is not assumed either; the plain REST endpoint needs no token for a
     // public repository.
     let output = Command::new("curl")
@@ -189,18 +154,25 @@ fn fetch_latest(installed: &str) -> Option<String> {
         return None;
     }
 
-    let body = String::from_utf8_lossy(&output.stdout);
-    let releases: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
-    releases
-        .iter()
-        .filter(|release| release["draft"].as_bool() != Some(true))
-        .filter_map(|release| release["tag_name"].as_str())
-        .map(|tag| tag.trim_start_matches('v').to_owned())
-        .filter(|tag| tag.contains('-') == wants_prerelease)
-        .max_by_key(|tag| version_key(tag))
+    select_latest(&output.stdout, wants_prerelease)
 }
 
-fn cache_path() -> PathBuf {
+fn select_latest(body: &[u8], wants_prerelease: bool) -> Option<String> {
+    let releases: Vec<serde_json::Value> = serde_json::from_slice(body).ok()?;
+    releases
+        .iter()
+        .filter(|r| {
+            r["draft"].as_bool() == Some(false)
+                && r["prerelease"].as_bool() == Some(wants_prerelease)
+        })
+        .filter_map(|r| r["tag_name"].as_str()?.strip_prefix('v'))
+        .filter_map(|tag| Version::parse(tag).ok())
+        .filter(|v| v.pre.is_empty() != wants_prerelease)
+        .max_by(Version::cmp_precedence)
+        .map(|v| v.to_string())
+}
+
+fn cache_path(prerelease: bool) -> PathBuf {
     // Beside the user's config, never inside the repository: a file written
     // into the working tree changes the workspace fingerprint, and evidence
     // freshness exists precisely to catch that.
@@ -208,7 +180,11 @@ fn cache_path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
-    base.join("witdiff").join("update-check")
+    base.join("witdiff").join(if prerelease {
+        "update-check-prerelease"
+    } else {
+        "update-check-stable"
+    })
 }
 
 fn read_cache(path: &Path) -> Option<String> {
@@ -244,7 +220,7 @@ pub fn message(notice: &Notice) -> Option<String> {
         Notice::Available { installed, latest } => Some(format!(
             "note: witdiff {latest} is available (installed {installed}).\n\
              \x20       Update with:\n\
-             \x20         curl -fsSL {INSTALL_URL} | sh -s -- --force\n\
+             \x20         curl -fsSL {INSTALL_URL} | sh -s -- --force --version v{latest}\n\
              \x20       Set WITDIFF_NO_UPDATE_CHECK=1 to silence this."
         )),
         _ => None,
@@ -321,6 +297,26 @@ mod tests {
     }
 
     #[test]
+    fn release_metadata_and_tag_must_both_match_the_selected_channel() {
+        let canned = br#"[
+          {"tag_name":"v2.0.0","draft":true,"prerelease":false},
+          {"tag_name":"v1.2.0-beta.10","draft":false,"prerelease":true},
+          {"tag_name":"v1.2.0-alpha.99","draft":false,"prerelease":true},
+          {"tag_name":"v1.1.1","draft":false,"prerelease":false},
+          {"tag_name":"v1.1.0","draft":false,"prerelease":false},
+          {"tag_name":"v4.0.0-dev.1","draft":false,"prerelease":false},
+          {"tag_name":"v3.not-a-version","draft":false,"prerelease":false}
+        ]"#;
+        assert_eq!(select_latest(canned, false).as_deref(), Some("1.1.1"));
+        assert_eq!(
+            select_latest(canned, true).as_deref(),
+            Some("1.2.0-beta.10")
+        );
+        assert!(!matches_channel("1.2.0-beta.10", false));
+        assert!(!matches_channel("1.1.1", true));
+    }
+
+    #[test]
     fn the_environment_variable_disables_the_check() {
         let dir = tempfile::TempDir::new().unwrap();
         // SAFETY: single-threaded test process control of a variable this
@@ -390,7 +386,8 @@ mod tests {
     /// own run's evidence would be a self-inflicted stale receipt.
     #[test]
     fn the_cache_is_not_inside_a_repository() {
-        let path = cache_path();
+        let path = cache_path(false);
+        assert_ne!(path, cache_path(true));
         assert!(
             !path.starts_with(std::env::current_dir().unwrap_or_default()),
             "the cache must not sit under the working directory: {}",
@@ -467,13 +464,16 @@ mod tests {
 
     /// Running the notice's own command must be possible from any directory.
     #[test]
-    fn the_notice_command_is_absolute_and_forceful() {
+    fn the_notice_command_pins_the_offered_version() {
         let text = message(&Notice::Available {
             installed: "1.0.0-alpha.1".into(),
             latest: "1.0.0-alpha.3".into(),
         })
         .expect("a notice");
         assert!(text.contains("curl -fsSL https://"), "{text}");
-        assert!(text.contains("| sh -s -- --force"), "{text}");
+        assert!(
+            text.contains("| sh -s -- --force --version v1.0.0-alpha.3"),
+            "{text}"
+        );
     }
 }
