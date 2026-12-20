@@ -29,19 +29,36 @@ curl -fsSL $URL | sh -s -- --uninstall        # remove only what this installed
 From inside a clone the same script is a local file, so the flags are shorter:
 `integrations/install.sh --global`. Both forms behave identically.
 
-It installs only the harnesses you actually have, and it never overwrites a file
-you have edited — each skipped file is reported.
+It installs for the harnesses it finds. If none are on your PATH, it offers the
+integrations it can place. Existing files are never overwritten; each skipped
+file is reported.
 
 ## Uninstall
 
+From the directory where you installed the agent integration:
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/integrations/install.sh | sh -s -- --uninstall
+URL=https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/integrations/install.sh
+curl -fsSL $URL | sh -s -- --uninstall --dry-run
+curl -fsSL $URL | sh -s -- --uninstall
 ```
 
-Removes the four files it ships: the Claude Code skill, the OpenCode plugin and
-skill, and the Cursor rule. Shared directories are removed with `rmdir` so a
-directory still holding your own files is left alone, and the script says what
-it declined to remove.
+Add `--global` to either command for a home install. Uninstall uses local
+records and does not fetch the packages again. It removes only recorded files
+that still match what the installer wrote. It leaves edits, other files in a
+skill folder, and files that were already there. Keep the local
+`.witdiff/integrations-v1/` installation records out of version control.
+
+Older installers did not record ownership. Those files are reported as
+unrecorded and left alone. Review the paths below and remove only the ones
+you no longer use. Re-running the installer won't take ownership of them.
+
+| Integration | Project installs | Home installs |
+| --- | --- | --- |
+| Claude Code | `.claude/skills/witdiff/SKILL.md` | `~/.claude/skills/witdiff/SKILL.md` |
+| OpenCode plugin | `.opencode/plugins/witdiff.ts` | `~/.config/opencode/plugins/witdiff.ts` |
+| OpenCode skill | `.opencode/skills/witdiff/SKILL.md` | `~/.config/opencode/skills/witdiff/SKILL.md` |
+| Cursor | `.cursor/rules/witdiff.mdc` | Not installed in home mode |
 
 **Pi keeps its own record**, so it is not touched by the above. Remove the
 package with:

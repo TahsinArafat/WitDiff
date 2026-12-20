@@ -52,10 +52,11 @@ Two installers ship, both tested:
 - **`integrations/install.sh`** places the harness packages. It never overwrites
   an existing file, so an edit you made is never lost to a re-run.
 
-Both support `--uninstall`. Removals are aimed only at paths the installer
-created — shared directories are emptied with `rmdir`, which refuses when
-non-empty, so a skill you wrote yourself survives. A test asserts each removal
-targets an installed path, and that both scripts document the way back out.
+Both support `--uninstall`. The integration installer saves the bytes of each
+file it actually creates in a versioned local receipt. All integration removers
+use that format: an unrecorded or edited file is kept, and a skill folder is
+pruned only if removing the recorded file leaves it empty. Tests exercise the
+shell installer, CLI uninstaller, and standalone paths with disposable scopes.
 
 The platform list in `install.sh` is checked against the release matrix in
 `.github/workflows/release.yml` by executing the installer's own archive-mapping

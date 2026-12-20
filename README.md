@@ -184,27 +184,30 @@ curl -fsSL $U | sh -s -- --global     # user config instead of this project
 curl -fsSL $U | sh -s -- --uninstall  # remove only what it installed
 ```
 
-It never overwrites a file you have edited, and it installs nothing you do not
-have. See [`integrations/`](integrations) for what each harness gets.
+The installer leaves existing files in place and records only the files it
+creates. See [`integrations/`](integrations) for what each harness gets.
 
 ### Uninstall
 
 ```bash
-witdiff uninstall                    # the binary, and its agent packages
+witdiff uninstall --dry-run          # see what would be removed
+witdiff uninstall                    # this binary, plus recorded agent files
 witdiff uninstall --keep-integrations
 ```
 
-`witdiff uninstall` needs no script and no download: the binary removes
-itself. If you have already deleted it, or want to remove the agent packages
-on their own:
+Run it from the directory where you installed the project integrations, or
+point to that directory with `--repo`. It also checks integrations installed
+with `--global`. To leave the binary alone and remove only the agent files:
 
 ```bash
 U=https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/integrations/install.sh
-curl -fsSL $U | sh -s -- --uninstall
+curl -fsSL $U | sh -s -- --uninstall            # this project
+curl -fsSL $U | sh -s -- --uninstall --global   # your home configuration
 ```
 
-Both remove only what they installed, and both report what they removed. Files
-you wrote yourself are left alone, even in the same directories.
+Only recorded, unchanged integration files are removed. Edited files, extra
+files in those folders, and older or manual installs without a record stay
+in place. [See which files to review for a legacy uninstall](integrations/README.md#uninstall).
 
 <details>
 <summary>If neither works — the binary is broken, or you are on an older version</summary>
@@ -224,9 +227,10 @@ irm https://raw.githubusercontent.com/TahsinArafat/WitDiff/main/uninstall.ps1 | 
 # or download it, then: .\uninstall.ps1 -Execute
 ```
 
-Both restrict themselves to the directories the installer writes and report
-anything outside that rather than deleting it, and both leave shared
-directories in place unless they end up empty.
+These fallback scripts check standard per-user binary locations and recorded
+home integrations. For a system-wide binary, add `--system` (PowerShell:
+`-System`). To remove project integrations, use the integration installer from
+that project. Shared agent folders are left in place.
 
 </details>
 

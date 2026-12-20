@@ -11,8 +11,6 @@
 # subcommand, has no documented way back to a clean state. This script is the
 # fallback, and it depends on nothing but a POSIX shell.
 #
-# Like `install.sh`, the paths here are verified against the release archive's
-# SHA256SUMS before it is used.
 set -eu
 
 REPO="TahsinArafat/WitDiff"
@@ -20,6 +18,7 @@ BRANCH="main"
 
 EXECUTE=0
 KEEP_INTEGRATIONS=0
+SYSTEM=0
 
 usage() {
   cat <<'USAGE'
@@ -27,7 +26,8 @@ Remove a WitDiff install.
 
   ./uninstall.sh                    # report what would be removed
   ./uninstall.sh --execute          # remove it
-  ./uninstall.sh --keep-integrations # remove only the binary
+  ./uninstall.sh --keep-integrations # skip home integrations
+  ./uninstall.sh --system            # also check /usr/local/bin
 
 With no --execute nothing is deleted, so the dry run is the default: a
 destructive script that acts the moment you run it is one you cannot inspect
@@ -41,6 +41,7 @@ for arg in "$@"; do
     -h|--help) usage; exit 0 ;;
     --execute) EXECUTE=1 ;;
     --keep-integrations) KEEP_INTEGRATIONS=1 ;;
+    --system) SYSTEM=1 ;;
     *) echo "error: unknown option ${arg}" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -73,44 +74,67 @@ remove_path() {
   fi
 }
 
-remove_tree() {
-  path="$1"
-  if [ -e "$path" ]; then
-    if [ "$EXECUTE" -eq 1 ]; then
-      rm -rf "$path"
-      echo "  removed            : $path"
-    else
-      echo "  would remove       : $path"
+# Match the ownership records from integrations/install.sh, not the names
+# of directories. This fallback handles home integrations; use the agent
+# installer from the relevant project for project-scope cleanup.
+plain_home_parents() (
+  parent=$(dirname -- "$1")
+  while [ "${parent%/}/" != "$home_root" ]; do
+    if [ -L "$parent" ] || { [ -e "$parent" ] && [ ! -d "$parent" ]; }; then
+      return 1
     fi
-    removed=$((removed + 1))
+    parent=$(dirname -- "$parent")
+  done
+)
+
+remove_owned() {
+  path="${home_root}$1"
+  record="${home_root}.witdiff/integrations-v1/global/$2"
+  if ! plain_home_parents "$path" || [ -L "$path" ]; then
+    printf '  kept (linked path) : %s\n' "$path"
+    return
   fi
+  [ -e "$path" ] || return 0
+  if ! plain_home_parents "$record" || [ -L "$record" ] || [ ! -f "$record" ]; then
+    printf '  kept (unrecorded)  : %s\n' "$path"
+    return
+  fi
+  if [ ! -f "$path" ] || ! cmp -s "$path" "$record"; then
+    printf '  kept (modified)    : %s\n' "$path"
+    return
+  fi
+  if [ "$EXECUTE" -eq 1 ]; then
+    rm -f -- "$path" "$record"
+    printf '  removed            : %s\n' "$path"
+    case "$path" in
+      */skills/witdiff/SKILL.md) rmdir -- "$(dirname -- "$path")" 2>/dev/null || true ;;
+    esac
+  else
+    printf '  would remove       : %s\n' "$path"
+  fi
+  removed=$((removed + 1))
 }
 
 echo "WitDiff uninstall"
 echo
 
 echo "Binary"
-for candidate in "$HOME/.local/bin/witdiff" /usr/local/bin/witdiff \
-                 "$HOME/.local/bin/witdiff.exe" /usr/local/bin/witdiff.exe; do
+for candidate in "$HOME/.local/bin/witdiff" "$HOME/.local/bin/witdiff.exe"; do
   remove_path "$candidate"
 done
+if [ "$SYSTEM" -eq 1 ]; then
+  remove_path /usr/local/bin/witdiff
+  remove_path /usr/local/bin/witdiff.exe
+fi
 
 if [ "$KEEP_INTEGRATIONS" -eq 0 ]; then
   echo
-  echo "Agent integrations"
-  remove_tree "$HOME/.claude/skills/witdiff"
-  remove_tree "$HOME/.config/opencode/plugins/witdiff.ts"
-  remove_tree "$HOME/.config/opencode/skills/witdiff"
-  remove_tree "$HOME/.cursor/rules/witdiff.mdc"
-
-  # Left in place: other plugins and rules may share these directories, and
-  # they are not ours to delete. `rmdir` only succeeds when empty, so a
-  # directory someone else still uses survives.
-  for dir in "$HOME/.claude/skills" "$HOME/.config/opencode/plugins" \
-             "$HOME/.config/opencode/skills" "$HOME/.cursor/rules" \
-             "$HOME/.cursor"; do
-    [ -d "$dir" ] && rmdir "$dir" 2>/dev/null || true
-  done
+  echo "Agent integrations (home)"
+  home_root=$(CDPATH= cd -P -- "$HOME" && pwd -P)
+  home_root="${home_root%/}/"
+  remove_owned ".claude/skills/witdiff/SKILL.md" "claude-skill"
+  remove_owned ".config/opencode/plugins/witdiff.ts" "opencode-plugin"
+  remove_owned ".config/opencode/skills/witdiff/SKILL.md" "opencode-skill"
 
   echo
   echo "Pi keeps its own record. Inspect it with:"
@@ -129,5 +153,5 @@ if [ "$EXECUTE" -eq 0 ]; then
 fi
 echo "Done: ${removed} removed."
 if [ "$removed" -eq 0 ]; then
-  echo "Nothing was found. WitDiff does not appear to be installed."
+  echo "No binary or unchanged recorded integrations were removed."
 fi

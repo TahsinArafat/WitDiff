@@ -23,7 +23,8 @@ Install the WitDiff agent integrations into a project (or your home config).
   install.sh                     # into the current directory
   install.sh /path/to/project    # into a specific project
   install.sh --global            # into ~/.claude, ~/.config/opencode
-  install.sh --uninstall         # remove what this script installed
+  install.sh --uninstall         # remove unchanged files this script installed
+  install.sh --uninstall --dry-run # list what would be removed
 
 Existing files are never overwritten: a skill you have edited is not something
 an installer should silently replace. Each skipped file is reported.
@@ -37,6 +38,104 @@ done
 
 REPO="TahsinArafat/WitDiff"
 BRANCH="main"
+
+GLOBAL=0
+TARGET=""
+UNINSTALL=0
+DRY_RUN=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --global) GLOBAL=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    --*) echo "error: unknown option $arg" >&2; exit 2 ;;
+    *) TARGET="$arg" ;;
+  esac
+done
+if [ "$DRY_RUN" -eq 1 ] && [ "$UNINSTALL" -eq 0 ]; then
+  echo "error: --dry-run is only available with --uninstall" >&2
+  exit 2
+fi
+
+if [ "$GLOBAL" -eq 1 ]; then
+  scope_root="$HOME"
+  scope_kind="global"
+  opencode=".config/opencode"
+else
+  scope_root="${TARGET:-.}"
+  scope_kind="project"
+  opencode=".opencode"
+fi
+if ! ROOT=$(CDPATH= cd -P -- "$scope_root" && pwd -P); then
+  echo "error: $scope_root is not a directory" >&2
+  exit 1
+fi
+ROOT="${ROOT%/}/"
+STATE="${ROOT}.witdiff/integrations-v1/$scope_kind"
+
+# A receipt is a byte-for-byte copy of a file the installer actually placed.
+# Names are fixed by this script, not by arbitrary paths in a receipt.
+# Skip linked path components below the explicitly selected scope.
+plain_parents() (
+  parent=$(dirname -- "$1")
+  while [ "$parent" != "${ROOT%/}" ] && [ "${parent%/}/" != "$ROOT" ]; do
+    if [ -L "$parent" ] || { [ -e "$parent" ] && [ ! -d "$parent" ]; }; then
+      return 1
+    fi
+    parent=$(dirname -- "$parent")
+  done
+)
+
+if [ "$UNINSTALL" -eq 1 ]; then
+  removed=0
+  remove_owned() {
+    path="${ROOT}$1"
+    record="$STATE/$2"
+    if ! plain_parents "$path" || [ -L "$path" ]; then
+      printf '  kept (linked path) : %s\n' "$path"
+      return
+    fi
+    [ -e "$path" ] || return 0
+    if ! plain_parents "$record" || [ -L "$record" ] || [ ! -f "$record" ]; then
+      printf '  kept (unrecorded)  : %s\n' "$path"
+      return
+    fi
+    if [ ! -f "$path" ] || ! cmp -s "$path" "$record"; then
+      printf '  kept (modified)    : %s\n' "$path"
+      return
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+      printf '  would remove       : %s\n' "$path"
+    else
+      rm -f -- "$path" "$record"
+      printf '  removed            : %s\n' "$path"
+      # The skill folder is private to this package; keep all other directories.
+      case "$path" in
+        */skills/witdiff/SKILL.md) rmdir -- "$(dirname -- "$path")" 2>/dev/null || true ;;
+      esac
+    fi
+    removed=$((removed + 1))
+  }
+
+  echo "Removing WitDiff agent integrations from $ROOT"
+  remove_owned ".claude/skills/witdiff/SKILL.md" "claude-skill"
+  remove_owned "$opencode/plugins/witdiff.ts" "opencode-plugin"
+  remove_owned "$opencode/skills/witdiff/SKILL.md" "opencode-skill"
+  if [ "$GLOBAL" -eq 0 ]; then
+    remove_owned ".cursor/rules/witdiff.mdc" "cursor-rule"
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "Dry run: $removed integration file(s) would be removed. Nothing was changed."
+  else
+    echo "Done: $removed integration file(s) removed."
+  fi
+  if command -v pi >/dev/null 2>&1; then
+    echo "Pi tracks its own packages; run pi list and pi remove <source> if needed."
+  fi
+  exit 0
+fi
 
 # When this script is piped into a shell, `$0` is the interpreter (`sh`), not a
 # path, so its directory is `/bin` — and the packages it installs are siblings
@@ -73,111 +172,42 @@ if [ ! -d "$SCRIPT_DIR/opencode" ] || [ ! -d "$SCRIPT_DIR/pi" ]; then
     exit 1
   }
 fi
-GLOBAL=0
-TARGET=""
-UNINSTALL=0
-
-for arg in "$@"; do
-  case "$arg" in
-    --global) GLOBAL=1 ;;
-    --uninstall) UNINSTALL=1 ;;
-    *) TARGET="$arg" ;;
-  esac
-done
-
-if [ "$GLOBAL" -eq 1 ]; then
-  CLAUDE_DIR="${HOME}/.claude"
-  OPENCODE_DIR="${HOME}/.config/opencode"
-  SCOPE="your home configuration"
-else
-  [ -n "$TARGET" ] || TARGET=$(pwd)
-  if [ ! -d "$TARGET" ]; then
-    echo "error: $TARGET is not a directory" >&2
-    exit 1
-  fi
-  CLAUDE_DIR="${TARGET}/.claude"
-  OPENCODE_DIR="${TARGET}/.opencode"
-  SCOPE="$TARGET"
-fi
-
-# --- uninstall --------------------------------------------------------------
-# Only files this installer would have written are candidates. A skill you
-# author yourself lives at the same path, so removal is limited to the exact
-# names shipped here and the directories those names created.
-if [ "$UNINSTALL" -eq 1 ]; then
-  removed=0
-  remove_if_present() {
-    if [ -e "$1" ]; then
-      rm -rf "$1"
-      printf '  removed            : %s\n' "$1"
-      removed=$((removed + 1))
-    fi
-  }
-
-  echo "Removing WitDiff agent integrations from ${SCOPE}"
-  echo
-  remove_if_present "$CLAUDE_DIR/skills/witdiff"
-  remove_if_present "$OPENCODE_DIR/plugins/witdiff.ts"
-  remove_if_present "$OPENCODE_DIR/skills/witdiff"
-  if [ "$GLOBAL" -eq 0 ]; then
-    remove_if_present "$TARGET/.cursor/rules/witdiff.mdc"
-  fi
-
-  # Left in place: other plugins and rules may share these directories, and
-  # they are not ours to delete.
-  for dir in "$CLAUDE_DIR/skills" "$OPENCODE_DIR/plugins" "$OPENCODE_DIR/skills" \
-             "$TARGET/.cursor/rules" "$TARGET/.cursor"; do
-    [ -d "$dir" ] && rmdir "$dir" 2>/dev/null || true
-  done
-
-  echo
-  echo "Done: ${removed} removed."
-  if command -v pi >/dev/null 2>&1; then
-    echo
-    # The source Pi recorded is not necessarily this script's location: a piped
-    # run installs from git, and $SRC is then a temporary directory that no
-    # longer exists by the time anyone reads this. The settings file is the
-    # authority, so the reader is pointed at it.
-    echo "Pi keeps its own record. Inspect it with:"
-    echo "  grep -A2 packages .pi/settings.json    # or ~/.pi/agent/settings.json"
-    echo "and remove the entry with \`pi remove <source>\`."
-  fi
-  exit 0
-fi
-
 installed=0
 skipped=0
 
-# Copy a file only when the destination does not already exist.
+# An original is saved only after an exclusive creation, never on a skipped
+# install. Re-running the installer cannot adopt an existing or edited file.
 place() {
   src=$1
-  dest=$2
+  dest="${ROOT}$2"
+  record="$STATE/$3"
+  if ! plain_parents "$dest" || [ -L "$dest" ]; then
+    printf '  linked, left alone : %s\n' "$dest"
+    skipped=$((skipped + 1))
+    return
+  fi
   if [ -e "$dest" ]; then
     printf '  exists, left alone : %s\n' "$dest"
     skipped=$((skipped + 1))
     return
   fi
-  mkdir -p "$(dirname -- "$dest")"
-  cp "$src" "$dest"
+  if ! plain_parents "$record" || [ -L "$record" ] || { [ -e "$record" ] && [ ! -f "$record" ]; }; then
+    printf 'error: cannot safely record this installation at %s\n' "$record" >&2
+    exit 1
+  fi
+  if [ ! -d "$STATE" ]; then
+    (umask 077; mkdir -p -- "$STATE"; set -C; printf '*\n' > "$STATE/.gitignore")
+  fi
+  mkdir -p -- "$(dirname -- "$dest")"
+  if ! (set -C; cat "$src" > "$dest"); then
+    printf 'error: could not create %s without overwriting it\n' "$dest" >&2
+    exit 1
+  fi
+  stage=$(mktemp "$STATE/.original.XXXXXX")
+  cp "$src" "$stage"
+  mv -f -- "$stage" "$record"
   printf '  installed          : %s\n' "$dest"
   installed=$((installed + 1))
-}
-
-# rm -rf without checking would delete whatever is at the destination. The
-# installer only ever removes paths it can identify as something it created.
-copy_tree() {
-  src_dir=$1
-  dest_dir=$2
-  for path in "$src_dir"/*; do
-    [ -e "$path" ] || continue
-    name=$(basename -- "$path")
-    if [ -d "$path" ]; then
-      mkdir -p "$dest_dir/$name"
-      copy_tree "$path" "$dest_dir/$name"
-    else
-      place "$path" "$dest_dir/$name"
-    fi
-  done
 }
 
 # Which harnesses are present. A harness that is absent gets nothing: writing
@@ -222,19 +252,19 @@ wanted() {
 echo "Harnesses:${selected:- all}"
 echo
 
-echo "Installing WitDiff agent integrations into ${SCOPE}"
+echo "Installing WitDiff agent integrations into $ROOT"
 echo
 
 if wanted claude; then
   echo "Claude Code (.claude/skills/)"
-  copy_tree "$SRC/claude/skills" "$CLAUDE_DIR/skills"
+  place "$SRC/claude/skills/witdiff/SKILL.md" ".claude/skills/witdiff/SKILL.md" "claude-skill"
   echo
 fi
 
 if wanted opencode; then
   echo "OpenCode (.opencode/)"
-  copy_tree "$SRC/opencode/plugins" "$OPENCODE_DIR/plugins"
-  copy_tree "$SRC/opencode/skills" "$OPENCODE_DIR/skills"
+  place "$SRC/opencode/plugins/witdiff.ts" "$opencode/plugins/witdiff.ts" "opencode-plugin"
+  place "$SRC/opencode/skills/witdiff/SKILL.md" "$opencode/skills/witdiff/SKILL.md" "opencode-skill"
   echo
 fi
 
@@ -243,7 +273,7 @@ if wanted cursor; then
   if [ "$GLOBAL" -eq 1 ]; then
     echo "  cursor rules are per-project; skipped in --global mode"
   else
-    copy_tree "$SRC/cursor/rules" "$TARGET/.cursor/rules"
+    place "$SRC/cursor/rules/witdiff.mdc" ".cursor/rules/witdiff.mdc" "cursor-rule"
   fi
   echo
 fi
@@ -267,7 +297,7 @@ if wanted pi; then
   if [ "$GLOBAL" -eq 1 ]; then
     pi install "$PI_SOURCE" || echo "  pi install failed; see its message above"
   else
-    (cd "$TARGET" && pi install "$PI_SOURCE" --local) || echo "  pi install failed; see its message above"
+    (cd "$ROOT" && pi install "$PI_SOURCE" --local) || echo "  pi install failed; see its message above"
   fi
   echo "  note: pi records this source in settings; re-run after moving a local checkout"
   echo

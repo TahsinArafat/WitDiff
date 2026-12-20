@@ -1079,6 +1079,17 @@ fn every_integration_tells_the_agent_how_to_read_exit_codes() {
     }
 }
 
+// Test the installed binary even when an installer script is unavailable. An
+// actual cross-entry-point install/uninstall is exercised separately below.
+fn seed_global_install(home: &Path) {
+    let skill = home.join(".claude/skills/witdiff/SKILL.md");
+    let record = home.join(".witdiff/integrations-v1/global/claude-skill");
+    for path in [skill, record] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "a skill installed by WitDiff").unwrap();
+    }
+}
+
 /// `witdiff uninstall` must work without any copy of the installer.
 ///
 /// The failure it exists for: the installer printed `install.sh --uninstall`,
@@ -1101,12 +1112,13 @@ fn the_binary_can_uninstall_itself_without_a_script() {
 
     // A HOME with one integration of ours and one of the user's own.
     let home = sandbox.path().join("home");
-    std::fs::create_dir_all(home.join(".claude/skills/witdiff")).expect("ours");
+    seed_global_install(&home);
     std::fs::create_dir_all(home.join(".claude/skills/my-own-skill")).expect("theirs");
     std::fs::write(home.join(".claude/skills/my-own-skill/notes.md"), "mine").expect("write");
 
     let output = std::process::Command::new(&installed)
         .arg("uninstall")
+        .current_dir(sandbox.path())
         .env("HOME", &home)
         .output()
         .expect("run uninstall");
@@ -1158,10 +1170,11 @@ fn uninstall_dry_run_removes_nothing() {
     std::fs::copy(binary, &installed).expect("copy");
 
     let home = sandbox.path().join("home");
-    std::fs::create_dir_all(home.join(".claude/skills/witdiff")).expect("ours");
+    seed_global_install(&home);
 
     let output = std::process::Command::new(&installed)
         .args(["uninstall", "--dry-run"])
+        .current_dir(sandbox.path())
         .env("HOME", &home)
         .output()
         .expect("run");
@@ -1191,10 +1204,11 @@ fn uninstall_can_keep_the_integrations() {
     std::fs::copy(binary, &installed).expect("copy");
 
     let home = sandbox.path().join("home");
-    std::fs::create_dir_all(home.join(".claude/skills/witdiff")).expect("ours");
+    seed_global_install(&home);
 
     let _ = std::process::Command::new(&installed)
         .args(["uninstall", "--keep-integrations"])
+        .current_dir(sandbox.path())
         .env("HOME", &home)
         .output()
         .expect("run");

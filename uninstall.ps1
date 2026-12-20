@@ -15,7 +15,8 @@
 [CmdletBinding()]
 param(
   [switch]$Execute,
-  [switch]$KeepIntegrations
+  [switch]$KeepIntegrations,
+  [switch]$System
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,8 @@ Remove a WitDiff install.
 
   .\uninstall.ps1                    # report what would be removed
   .\uninstall.ps1 -Execute          # remove it
-  .\uninstall.ps1 -KeepIntegrations # remove only the binary
+  .\uninstall.ps1 -KeepIntegrations # skip home integrations
+  .\uninstall.ps1 -System           # also check Program Files
 
 With no -Execute nothing is deleted, so the dry run is the default: a
 destructive script that acts the moment you run it is one you cannot inspect
@@ -53,7 +55,7 @@ function Remove-KnownBinary {
     (Join-Path $home_ '.local\bin\witdiff.exe'),
     (Join-Path $home_ '.local\bin\witdiff'),
     (Join-Path $env:LOCALAPPDATA 'Programs\witdiff\witdiff.exe'),
-    (Join-Path $env:ProgramFiles 'witdiff\witdiff.exe')
+    $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'witdiff\witdiff.exe' })
   )
 
   if ($allowed -notcontains $Path) {
@@ -61,7 +63,13 @@ function Remove-KnownBinary {
     $script:refused = $script:refused + 1
     return
   }
-  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  if (-not $item) { return }
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    Write-Host "  REFUSED           : $Path is not a plain file"
+    $script:refused = $script:refused + 1
+    return
+  }
 
   if ($Execute) {
     Remove-Item -LiteralPath $Path -Force
@@ -72,22 +80,59 @@ function Remove-KnownBinary {
   $script:removed = $script:removed + 1
 }
 
-function Remove-KnownPath {
-  param([string]$Path)
+# Never follow a linked config or record directory below the selected home.
+function Test-PlainParents {
+  param([string]$Path, [string]$ScopeRoot)
+  $parent = [IO.Path]::GetDirectoryName($Path)
+  while ($parent -and ($parent -ne $ScopeRoot)) {
+    $item = Get-Item -LiteralPath $parent -Force -ErrorAction SilentlyContinue
+    if ($item -and (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+      return $false
+    }
+    $parent = [IO.Path]::GetDirectoryName($parent)
+  }
+  return ($parent -eq $ScopeRoot)
+}
 
-  if (-not (Test-Path -LiteralPath $Path)) { return }
-  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-  if ($item -and $item.PSIsContainer -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    Write-Host "  REFUSED           : $Path is a link, not a directory we wrote"
-    $script:refused = $script:refused + 1
+function Remove-OwnedIntegration {
+  param([string]$Relative, [string]$Key)
+  $path = Join-Path $homeRoot $Relative
+  $record = Join-Path $homeRoot ".witdiff/integrations-v1/global/$Key"
+  if (-not (Test-PlainParents -Path $path -ScopeRoot $homeRoot)) {
+    Write-Host "  kept (linked path) : $path"
     return
   }
-
+  $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+  if (-not $item) { return }
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    Write-Host "  kept (not a file)  : $path"
+    return
+  }
+  if (-not (Test-PlainParents -Path $record -ScopeRoot $homeRoot)) {
+    Write-Host "  kept (unrecorded)  : $path"
+    return
+  }
+  $original = Get-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue
+  if (-not $original -or $original.PSIsContainer -or ($original.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    Write-Host "  kept (unrecorded)  : $path"
+    return
+  }
+  if ($item.Length -ne $original.Length -or
+      (Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath $record).Hash) {
+    Write-Host "  kept (modified)    : $path"
+    return
+  }
   if ($Execute) {
-    Remove-Item -LiteralPath $Path -Recurse -Force
-    Write-Host "  removed            : $Path"
+    Remove-Item -LiteralPath $path -Force
+    Remove-Item -LiteralPath $record -Force
+    Write-Host "  removed            : $path"
+    if ($Relative.EndsWith('/skills/witdiff/SKILL.md')) {
+      # Unlike Remove-Item -Recurse, this never removes the user's additions.
+      try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($path), $false) }
+      catch [IO.IOException] { }
+    }
   } else {
-    Write-Host "  would remove       : $Path"
+    Write-Host "  would remove       : $path"
   }
   $script:removed = $script:removed + 1
 }
@@ -101,33 +146,19 @@ Write-Host 'Binary'
 foreach ($p in @(
     (Join-Path $home_ '.local\bin\witdiff.exe'),
     (Join-Path $home_ '.local\bin\witdiff'),
-    (Join-Path $env:LOCALAPPDATA 'Programs\witdiff\witdiff.exe'),
-    (Join-Path $env:ProgramFiles 'witdiff\witdiff.exe')
+    (Join-Path $env:LOCALAPPDATA 'Programs\witdiff\witdiff.exe')
   )) { Remove-KnownBinary -Path $p }
+if ($System -and $env:ProgramFiles) {
+  Remove-KnownBinary -Path (Join-Path $env:ProgramFiles 'witdiff\witdiff.exe')
+}
 
 if (-not $KeepIntegrations) {
   Write-Host ''
-  Write-Host 'Agent integrations'
-  foreach ($p in @(
-      (Join-Path $home_ '.claude\skills\witdiff'),
-      (Join-Path $home_ '.config\opencode\plugins\witdiff.ts'),
-      (Join-Path $home_ '.config\opencode\skills\witdiff'),
-      (Join-Path $home_ '.cursor\rules\witdiff.mdc')
-    )) { Remove-KnownPath -Path $p }
-
-  # Left in place: other plugins and rules may share these directories, and
-  # they are not ours to delete. Removed only when they end up empty.
-  foreach ($dir in @(
-      (Join-Path $home_ '.claude\skills'),
-      (Join-Path $home_ '.config\opencode\plugins'),
-      (Join-Path $home_ '.config\opencode\skills'),
-      (Join-Path $home_ '.cursor\rules')
-    )) {
-    if ((Test-Path -LiteralPath $dir) -and
-        -not (Get-ChildItem -LiteralPath $dir -Force | Select-Object -First 1)) {
-      if ($Execute) { Remove-Item -LiteralPath $dir -Force }
-    }
-  }
+  Write-Host 'Agent integrations (home)'
+  $homeRoot = (Get-Item -LiteralPath $home_ -ErrorAction Stop).FullName
+  Remove-OwnedIntegration '.claude/skills/witdiff/SKILL.md' 'claude-skill'
+  Remove-OwnedIntegration '.config/opencode/plugins/witdiff.ts' 'opencode-plugin'
+  Remove-OwnedIntegration '.config/opencode/skills/witdiff/SKILL.md' 'opencode-skill'
 
   Write-Host ''
   Write-Host 'Pi keeps its own record. Inspect it with:'
@@ -146,5 +177,5 @@ if (-not $Execute) {
 }
 Write-Host "Done: $removed removed."
 if ($removed -eq 0) {
-  Write-Host 'Nothing was found. WitDiff does not appear to be installed.'
+  Write-Host 'No binary or unchanged recorded integrations were removed.'
 }

@@ -1,3 +1,4 @@
+mod integration_uninstall;
 mod toolchain;
 mod update;
 
@@ -133,7 +134,7 @@ enum Commands {
         #[arg(long)]
         public_key: Option<PathBuf>,
     },
-    /// Remove this witdiff binary, and the agent integrations it installed.
+    /// Remove this binary and recorded agent integrations in this directory and your home.
     ///
     /// A command rather than an installer flag, because the binary is what a
     /// user actually has. `install.sh --uninstall` requires a copy of the
@@ -209,7 +210,7 @@ fn run() -> Result<ExitCode> {
         Commands::Uninstall {
             keep_integrations,
             dry_run,
-        } => uninstall(keep_integrations, dry_run),
+        } => uninstall(&start, keep_integrations, dry_run),
     }
 }
 
@@ -683,13 +684,9 @@ fn print_github_annotations(receipt: &witdiff_core::Receipt, policy: &GatePolicy
 ///
 /// ## What it will not do
 ///
-/// It removes only what WitDiff installs. A binary at a path WitDiff did not
-/// create is reported and left alone, unless the user asks by running this
-/// command from it — which is itself an explicit statement of ownership. The
-/// integrations are removed only where their own manifest says they are
-/// WitDiff's, which is the same rule `integrations/install.sh --uninstall`
-/// follows.
-fn uninstall(keep_integrations: bool, dry_run: bool) -> Result<ExitCode> {
+/// Running this command chooses the running binary. Agent integrations are
+/// separate: only files that still match the installer record are removed.
+fn uninstall(start: &Path, keep_integrations: bool, dry_run: bool) -> Result<ExitCode> {
     let mut removed = 0usize;
     let mut problems: Vec<String> = Vec::new();
 
@@ -705,8 +702,7 @@ fn uninstall(keep_integrations: bool, dry_run: bool) -> Result<ExitCode> {
         removed += 1;
     } else {
         // On Unix the running image can be unlinked, and the process keeps its
-        // handle. On Windows it cannot be deleted while it runs, so a rename is
-        // attempted and the leftover reported rather than silently failing.
+        // handle. On Windows it may be locked; report that rather than pretending.
         match fs::remove_file(&binary) {
             Ok(()) => {
                 println!("  removed          : {}", binary.display());
@@ -721,35 +717,7 @@ fn uninstall(keep_integrations: bool, dry_run: bool) -> Result<ExitCode> {
     }
 
     if !keep_integrations {
-        let integration = installed_integrations();
-        if integration.is_empty() {
-            println!("  integrations     : none found");
-        }
-        for path in &integration {
-            if dry_run {
-                println!("  would remove     : {}", path.display());
-                removed += 1;
-                continue;
-            }
-            // Integrations are both directories and single files (the Cursor
-            // rule is `~/.cursor/rules/witdiff.mdc`); `remove_dir_all` on a
-            // file fails with ENOTDIR, which would leave the file behind while
-            // reporting the whole uninstall as failed.
-            let removal = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            };
-            match removal {
-                Ok(()) => {
-                    println!("  removed          : {}", path.display());
-                    removed += 1;
-                }
-                Err(error) => {
-                    problems.push(format!("could not remove {}: {error}", path.display()))
-                }
-            }
-        }
+        removed += integration_uninstall::uninstall(start, dry_run, &mut problems);
     }
 
     println!();
@@ -769,32 +737,6 @@ fn uninstall(keep_integrations: bool, dry_run: bool) -> Result<ExitCode> {
         }
         Ok(ExitCode::from(1))
     }
-}
-
-/// The agent-integration directories WitDiff installed, where they can be
-/// identified as WitDiff's own.
-///
-/// A directory is only listed when it carries the marker the installer writes,
-/// so a user's own `~/.claude/skills/other-skill` is never touched. Listing a
-/// path because it *might* be ours is how an uninstaller deletes something it
-/// did not create.
-fn installed_integrations() -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let home = match env::var_os("HOME").map(PathBuf::from) {
-        Some(home) => home,
-        None => return found,
-    };
-    let candidates = [
-        home.join(".claude/skills/witdiff"),
-        home.join(".config/opencode/skills/witdiff"),
-        home.join(".cursor/rules/witdiff.mdc"),
-    ];
-    for path in candidates {
-        if path.exists() {
-            found.push(path);
-        }
-    }
-    found
 }
 
 /// Whether this binary's directory is on `PATH`, so the shell may cache it.
