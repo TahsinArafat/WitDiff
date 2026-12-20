@@ -31,6 +31,11 @@ on:
         required: false
         type: boolean
         default: false
+      trusted-policy:
+        description: Use the base branch's committed WitDiff policy and require a base witdiff.toml.
+        required: false
+        type: boolean
+        default: false
       witdiff-ref:
         description: Ref of WitDiff to build.
         required: false
@@ -76,6 +81,7 @@ jobs:
           WITDIFF: 1
           WITDIFF_BASE_REF: ${{ inputs.base-ref }}
           WITDIFF_STRICT: ${{ inputs.strict }}
+          WITDIFF_TRUSTED_POLICY: ${{ inputs.trusted-policy }}
           WITDIFF_FAIL_ON_NO_CHANGED_TESTS: ${{ inputs.fail-on-no-changed-tests }}
         run: |
           result_dir="$(mktemp -d "$RUNNER_TEMP/witdiff.XXXXXX")"
@@ -89,6 +95,9 @@ jobs:
           fi
           if [ "$WITDIFF_FAIL_ON_NO_CHANGED_TESTS" = "true" ]; then
             args+=(--fail-on-no-changed-tests)
+          fi
+          if [ "${WITDIFF_TRUSTED_POLICY:-false}" = "true" ]; then
+            args+=(--trusted-policy)
           fi
           code=0
           "$GITHUB_WORKSPACE/witdiff-tool/target/release/witdiff" "${args[@]}" >"$log" 2>&1 || code=$?

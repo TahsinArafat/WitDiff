@@ -75,6 +75,8 @@ fn reusable_verify_step_keeps_its_tool_and_receipts_out_of_the_candidate() {
         "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
+    let config = candidate.join("witdiff.toml");
+    fs::write(&config, "[gate]\nfail_on_no_changed_tests = false\n").unwrap();
     let source = candidate.join("src/lib.rs");
     let test = candidate.join("tests/regression.rs");
     fs::write(&source, "pub fn twice(n: u32) -> u32 { n + 1 }\n").unwrap();
@@ -110,7 +112,11 @@ fn reusable_verify_step_keeps_its_tool_and_receipts_out_of_the_candidate() {
     };
     let script = run_script("Verify");
     let gate = run_script("Enforce the verdict");
-    let run = |base: &str, expected_exit: &str, expected_status: Option<&str>| {
+    let run = |base: &str,
+               trusted: bool,
+               require_tests: bool,
+               expected_exit: &str,
+               expected_status: Option<&str>| {
         let output_file = runner_temp.join("step-outputs");
         let output = Command::new("bash")
             .args(["-eo", "pipefail", "-c", &script])
@@ -119,7 +125,11 @@ fn reusable_verify_step_keeps_its_tool_and_receipts_out_of_the_candidate() {
             .env("RUNNER_TEMP", &runner_temp)
             .env("WITDIFF_BASE_REF", base)
             .env("WITDIFF_STRICT", "true")
-            .env("WITDIFF_FAIL_ON_NO_CHANGED_TESTS", "true")
+            .env("WITDIFF_TRUSTED_POLICY", trusted.to_string())
+            .env(
+                "WITDIFF_FAIL_ON_NO_CHANGED_TESTS",
+                require_tests.to_string(),
+            )
             .env("CARGO_NET_OFFLINE", "true")
             .env_remove("CARGO_TARGET_DIR")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -149,6 +159,7 @@ fn reusable_verify_step_keeps_its_tool_and_receipts_out_of_the_candidate() {
             let value: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap())
                 .expect("artifact must be a valid WitDiff receipt");
             assert_eq!(value["status"], expected_status);
+            assert_eq!(value["trusted_policy"].is_object(), trusted);
         } else {
             assert!(
                 !receipt.exists(),
@@ -175,13 +186,41 @@ fn reusable_verify_step_keeps_its_tool_and_receipts_out_of_the_candidate() {
         "#[test] fn proof() { assert_eq!(consumer::twice(2), 4); }\n",
     )
     .unwrap();
-    run("release/current", "0", Some("verified"));
+    run("release/current", false, true, "0", Some("verified"));
 
     fs::write(
         &test,
         "#[test] fn proof() { assert_eq!(consumer::twice(1), 2); }\n",
     )
     .unwrap();
-    run("release/current", "2", Some("not_verified"));
-    run("nonexistent", "1", None);
+    run("release/current", false, true, "2", Some("not_verified"));
+    run("nonexistent", false, true, "1", None);
+
+    // Teams can revise their local test requirements in a policy/doc-only PR.
+    // Trusted CI evaluates the policy already committed on the base branch.
+    fs::remove_file(&test).unwrap();
+    fs::write(&source, "pub fn twice(n: u32) -> u32 { n + 1 }\n").unwrap();
+    fs::write(&config, "[gate]\nfail_on_no_changed_tests = true\n").unwrap();
+    fs::write(candidate.join("README.md"), "# Revised test policy\n").unwrap();
+    git(&candidate, &["add", "."]);
+    git(
+        &candidate,
+        &["commit", "-qm", "Propose a stricter test policy"],
+    );
+
+    run(
+        "release/current",
+        false,
+        false,
+        "2",
+        Some("no_changed_tests"),
+    );
+    run(
+        "release/current",
+        true,
+        false,
+        "0",
+        Some("no_changed_tests"),
+    );
+    run("release/current", true, true, "2", Some("no_changed_tests"));
 }

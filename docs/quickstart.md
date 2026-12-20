@@ -96,6 +96,29 @@ The most common `not_verified` cause is a test that also passes on the base
 revision, which means it does not pin the new behavior. Add an assertion that
 fails without the change.
 
+## Use a base-owned policy in CI
+
+Commit `witdiff.toml` on your default branch before enabling trusted policy.
+For the reusable workflow, set `trusted-policy: true` and provide the pull
+request's destination branch as `base-ref`:
+
+```yaml
+on: pull_request
+jobs:
+  witdiff:
+    uses: TahsinArafat/WitDiff/.github/workflows/witdiff.yml@v1.0.1
+    with:
+      base-ref: ${{ github.base_ref }}
+      witdiff-ref: v1.0.1
+      trusted-policy: true
+```
+
+Pin the workflow and its tool checkout together. On a local command use
+`--trusted-policy`; from MCP use `trusted_policy: true`. The receipt records
+which immutable base commit supplied the policy. With a missing base config or
+a base that resolves to HEAD, the run stops instead of using the candidate
+policy. This option changes how settings are chosen; it is not sandboxing.
+
 ## Read the last receipt
 
 ```bash

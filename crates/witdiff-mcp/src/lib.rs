@@ -29,8 +29,8 @@ use serde_json::{json, Map, Value};
 use witdiff_core::{
     config::Config,
     model::InspectReport,
-    verify::{inspect_repository, verify_repository, VerifyOptions},
-    GitRepo, Receipt,
+    verify::{inspect_repository, verify_repository_with_policy, VerifyOptions},
+    GitRepo,
 };
 
 /// The protocol revision this adapter implements.
@@ -94,6 +94,10 @@ pub fn tool_definitions() -> Value {
                     "fail_on_no_changed_tests": {
                         "type": "boolean",
                         "description": "Treat a change with no tests as a gate failure."
+                    },
+                    "trusted_policy": {
+                        "type": "boolean",
+                        "description": "Use the base revision's committed WitDiff policy. The base must differ from HEAD and contain witdiff.toml."
                     }
                 },
                 "additionalProperties": false
@@ -262,7 +266,7 @@ impl Server {
         let strict = bool_arg(arguments, "strict");
         let fail_on_no_changed_tests = bool_arg(arguments, "fail_on_no_changed_tests");
 
-        let receipt: Receipt = verify_repository(
+        let result = verify_repository_with_policy(
             &repo,
             &config,
             VerifyOptions {
@@ -274,10 +278,12 @@ impl Server {
             },
         )?;
 
+        let receipt = &result.receipt;
+
         // Defensive: MCP must not return a receipt that contradicts itself, even
         // if a future caller constructs one outside `verify_repository`.
         if let Err(violations) = witdiff_core::model::validate_receipt(
-            &receipt,
+            receipt,
             witdiff_core::model::ValidationMode::Loaded,
         ) {
             let detail = violations
@@ -292,10 +298,7 @@ impl Server {
         // MCP cannot disagree with them (ADR-0013). The committed policy is a
         // floor: flags passed here may tighten it and can never relax it, or a
         // client could sidestep what the repository enforces.
-        let policy = config
-            .gate
-            .clone()
-            .tightened_by(strict, fail_on_no_changed_tests);
+        let policy = result.gate_policy(strict, fail_on_no_changed_tests);
         let gate = receipt.gate(&policy);
         Ok(json!({
             "gate": gate.as_str(),
@@ -306,7 +309,7 @@ impl Server {
             // unrelated causes applied.
             "reason": receipt.reason.as_str(),
             "reason_is_actionable_by_author": receipt.reason.is_actionable_by_author(),
-            "remediation": receipt.status.remediation(),
+            "remediation": receipt.remediation(),
             "gate_reason": receipt.gate_reason(&policy),
             "receipt": receipt,
         }))

@@ -104,3 +104,111 @@ fn the_server_emits_exactly_one_frame_per_request() {
         assert_eq!(parsed["jsonrpc"], "2.0", "got {parsed}");
     }
 }
+
+/// Use ordinary docs-only changes to distinguish the policy already in effect
+/// from a proposed stricter local rule. Explicit caller flags may still tighten
+/// the gate in either mode.
+#[test]
+fn published_mcp_tool_uses_the_effective_base_gate() {
+    use serde_json::{json, Value};
+    use std::fs;
+
+    let repo = repository();
+    fs::create_dir(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join(".gitignore"), "/target/\n").unwrap();
+    fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname = \"check_policy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/lib.rs"),
+        "#[test] fn addition() { assert_eq!(1 + 1, 2); }\n",
+    )
+    .unwrap();
+    let lock = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    let config = repo.path().join("witdiff.toml");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    fs::write(&config, "[gate]\nfail_on_no_changed_tests = false\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Add a test and WitDiff settings"]);
+    fs::write(&config, "[gate]\nfail_on_no_changed_tests = true\n").unwrap();
+    fs::write(repo.path().join("README.md"), "# Revised test policy\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Propose a stricter test policy"]);
+
+    let mut child = Command::new(binary())
+        .arg(repo.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("CARGO_TARGET_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start WitDiff MCP");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        )
+        .unwrap();
+        for (id, trusted, require_tests) in [(2, false, false), (3, true, false), (4, true, true)] {
+            let arguments = json!({
+                "base": "HEAD~1",
+                "trusted_policy": trusted,
+                "fail_on_no_changed_tests": require_tests,
+            });
+            let request = json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "witdiff_verify", "arguments": arguments},
+            });
+            writeln!(stdin, "{request}").unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let frames: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stdio contains protocol frames only"))
+        .collect();
+    assert_eq!(frames.len(), 4);
+    let verify = frames[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "witdiff_verify")
+        .unwrap();
+    assert_eq!(
+        verify["inputSchema"]["properties"]["trusted_policy"]["type"],
+        "boolean"
+    );
+
+    for (frame, expected_gate, trusted) in [
+        (&frames[1], "failed", false),
+        (&frames[2], "nothing_to_prove", true),
+        (&frames[3], "failed", true),
+    ] {
+        let result = &frame["result"];
+        assert_eq!(result["isError"], false);
+        let data = &result["structuredContent"];
+        assert_eq!(data["status"], "no_changed_tests");
+        assert_eq!(data["gate"], expected_gate);
+        assert_eq!(data["passed"], expected_gate == "nothing_to_prove");
+        assert_eq!(data["receipt"]["trusted_policy"].is_object(), trusted);
+    }
+}

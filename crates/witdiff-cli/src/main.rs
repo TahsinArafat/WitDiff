@@ -11,8 +11,11 @@ use std::{
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use witdiff_core::{
-    config::Config, inspect_repository, model::MutantOutcome, verify::write_receipt,
-    verify_repository, CommandSpec, GatePolicy, GitRepo, Receipt, Severity, VerifyOptions,
+    config::Config,
+    inspect_repository,
+    model::MutantOutcome,
+    verify::{verify_repository_with_policy, write_receipt},
+    CommandSpec, GatePolicy, GitRepo, Receipt, Severity, VerifyOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -462,7 +465,7 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
             .transpose()?,
     };
 
-    let receipt = verify_repository(
+    let result = verify_repository_with_policy(
         &repo,
         &config,
         VerifyOptions {
@@ -474,9 +477,10 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
         },
     )?;
 
+    let receipt = &result.receipt;
     let mut provenance_note = None;
     if !no_write {
-        let (path, note) = write_receipt(repo.root(), &receipt, output)?;
+        let (path, note) = write_receipt(repo.root(), receipt, output)?;
         provenance_note = note;
         if !json {
             println!("  receipt          : {}", path.display());
@@ -523,21 +527,18 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
     }
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        println!("{}", serde_json::to_string_pretty(receipt)?);
     } else {
-        print_receipt_summary(&receipt);
+        print_receipt_summary(receipt);
     }
 
     // The committed policy is a floor and the flags can only raise it, so a
     // repository that pins `strict = true` cannot be talked out of it by
     // leaving a flag off (ADR-0013).
-    let policy = config
-        .gate
-        .clone()
-        .tightened_by(strict, fail_on_no_changed_tests);
+    let policy = result.gate_policy(strict, fail_on_no_changed_tests);
 
     if github_annotations {
-        print_github_annotations(&receipt, &policy);
+        print_github_annotations(receipt, &policy);
     }
 
     let gate = receipt.gate(&policy);
@@ -553,7 +554,7 @@ fn verify(start: &Path, args: VerifyArgs) -> Result<ExitCode> {
     // is for. It applies only when signing was actually requested, so a
     // repository that never signs is unaffected.
     if receipt.signing_requested && receipt.signature.is_none() {
-        let code = config.verification.signing_failure_exit_code;
+        let code = result.signing_failure_exit_code;
         eprintln!(
             "error: signing was requested but the receipt is unsigned; exiting with configured signing_failure_exit_code = {code}"
         );

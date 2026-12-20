@@ -23,7 +23,8 @@ reported but must not silently weaken trusted verification.
 ## Decision
 
 Add an opt-in **trusted-policy mode** (`--trusted-policy` on `witdiff verify`, or
-`trusted_policy: true` in the MCP `verify` tool).
+`trusted_policy: true` in the MCP `verify` tool, or `trusted-policy: true`
+when calling WitDiff's reusable GitHub Actions workflow).
 
 When enabled:
 
@@ -44,7 +45,10 @@ When enabled:
    candidate-owned.
 5. The command override (`--command` / MCP `command`) is ignored in trusted mode,
    because it is candidate-influenced.
-6. The receipt records `trusted_policy`: the base commit, the source, every
+6. The final gate uses the same resolved policy as the run. Explicit gate flags
+   can tighten it, but the caller does not reload the working-tree policy after
+   the receipt is collected.
+7. The receipt records `trusted_policy`: the base commit, the source, every
    overridden field, and every candidate relaxation attempt (including a
    candidate-added `warn`/`ignore` rule or `ignore_path`).
 

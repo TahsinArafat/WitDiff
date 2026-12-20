@@ -14,7 +14,7 @@ use crate::{
     git::{GitRepo, WorktreeGuard},
     integrity::analyze_test_diff,
     model::{
-        ChangeKind, ChangedFile, FailureKind, InspectReport, IntegrityFinding, Receipt,
+        ChangeKind, ChangedFile, FailureKind, GatePolicy, InspectReport, IntegrityFinding, Receipt,
         RefusedInlineTests, RunResult, Severity, SplicedInlineTests, TestSelection,
         VerificationStatus,
     },
@@ -117,11 +117,38 @@ fn inspect_with_resolved_base(
     })
 }
 
+/// A finalized receipt together with the policy that governed its run.
+pub struct VerificationResult {
+    pub receipt: Receipt,
+    gate_policy: GatePolicy,
+    pub signing_failure_exit_code: u8,
+}
+
+impl VerificationResult {
+    /// Evaluate from exactly the resolved configuration, adding only caller
+    /// strictness. Nothing here rereads the candidate or the moving base ref.
+    pub fn gate_policy(&self, strict: bool, fail_on_no_changed_tests: bool) -> GatePolicy {
+        self.gate_policy
+            .clone()
+            .tightened_by(strict, fail_on_no_changed_tests)
+    }
+}
+
 pub fn verify_repository(
     repo: &GitRepo,
     config: &Config,
     options: VerifyOptions,
 ) -> Result<Receipt> {
+    Ok(verify_repository_with_policy(repo, config, options)?.receipt)
+}
+
+/// Run verification and retain its effective policy for CLI or MCP gating.
+/// The receipt-only API and its serialized schema remain unchanged.
+pub fn verify_repository_with_policy(
+    repo: &GitRepo,
+    config: &Config,
+    options: VerifyOptions,
+) -> Result<VerificationResult> {
     // Resolve the base before loading policy: trusted mode reads the policy from
     // the base revision, so the base must be known first.
     let requested_base = options
@@ -1051,7 +1078,11 @@ pub fn verify_repository(
         anyhow::bail!("internal receipt invariant violated: {detail}");
     }
 
-    Ok(receipt)
+    Ok(VerificationResult {
+        receipt,
+        gate_policy: config.gate.clone(),
+        signing_failure_exit_code: config.verification.signing_failure_exit_code,
+    })
 }
 
 /// A concrete install instruction for a missing program.
