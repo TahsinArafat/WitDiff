@@ -17,7 +17,7 @@ on:
   workflow_call:
     inputs:
       base-ref:
-        description: Git ref to verify against, normally the pull request base branch.
+        description: Base branch on origin, normally the pull request base branch.
         required: false
         type: string
         default: main
@@ -49,79 +49,87 @@ jobs:
           # A full history is required: the base revision has to exist locally
           # for the experiment to create a worktree at it.
           fetch-depth: 0
+          path: candidate
+          persist-credentials: false
 
       - name: Check out WitDiff
         uses: actions/checkout@v4
         with:
           repository: TahsinArafat/WitDiff
           ref: ${{ inputs.witdiff-ref }}
-          path: .witdiff-tool
+          path: witdiff-tool
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build WitDiff
-        run: cargo build --release --manifest-path .witdiff-tool/Cargo.toml -p witdiff
-
-      - name: Fetch the base branch
-        run: git fetch --no-tags origin "${{ inputs.base-ref }}"
+        working-directory: witdiff-tool
+        run: cargo build --release --locked -p witdiff
 
       - name: Verify
         id: verify
-        # The step is allowed to fail so the annotations are emitted before the
-        # job fails; the exit code is honoured in the final step instead.
+        # The receipt and log belong outside the candidate; neither the nested
+        # tool repository nor a growing log should become a verification input.
         continue-on-error: true
+        shell: bash
         env:
           WITDIFF: 1
+          WITDIFF_BASE_REF: ${{ inputs.base-ref }}
+          WITDIFF_STRICT: ${{ inputs.strict }}
+          WITDIFF_FAIL_ON_NO_CHANGED_TESTS: ${{ inputs.fail-on-no-changed-tests }}
         run: |
-          # GitHub runs an unspecified shell as `bash -e {0}`, so a non-zero
-          # exit aborts the script at the failing line. The previous
-          # `witdiff ... | tee out; echo "exit_code=$?"` form therefore never
-          # reached the echo: `witdiff verify` exiting 2 — a failed
-          # verification gate — aborted the step, `exit_code` stayed unset, and
-          # the enforce step below saw an empty string and reported it as a
-          # tool malfunction. The three-way distinction this workflow exists to
-          # preserve was inverted for the most common outcome.
-          #
-          # `set +e` around the run, with the code captured immediately, keeps
-          # the exit code regardless. Process substitution rather than a pipe
-          # avoids relying on `pipefail` to propagate witdiff's status past
-          # `tee`.
-          set +e
-          ./.witdiff-tool/target/release/witdiff verify \
-            --base "origin/${{ inputs.base-ref }}" \
-            --github-annotations \
-            ${{ inputs.strict && '--strict' || '' }} \
-            ${{ inputs.fail-on-no-changed-tests && '--fail-on-no-changed-tests' || '' }} \
-            > >(tee witdiff-output.txt) 2>&1
-          code=$?
-          set -e
-          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          result_dir="$(mktemp -d "$RUNNER_TEMP/witdiff.XXXXXX")"
+          log="$result_dir/output.txt"
+          receipt="$result_dir/receipt.json"
+          args=(--repo "$GITHUB_WORKSPACE/candidate" verify
+            --base "origin/$WITDIFF_BASE_REF"
+            --github-annotations --output "$receipt")
+          if [ "$WITDIFF_STRICT" = "true" ]; then
+            args+=(--strict)
+          fi
+          if [ "$WITDIFF_FAIL_ON_NO_CHANGED_TESTS" = "true" ]; then
+            args+=(--fail-on-no-changed-tests)
+          fi
+          code=0
+          "$GITHUB_WORKSPACE/witdiff-tool/target/release/witdiff" "${args[@]}" >"$log" 2>&1 || code=$?
+          cat "$log"
+          {
+            printf 'exit_code=%s\n' "$code"
+            printf 'output_path=%s\n' "$log"
+            printf 'receipt_path=%s\n' "$receipt"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Summarize
         if: always()
+        env:
+          WITDIFF_LOG: ${{ steps.verify.outputs.output_path }}
         run: |
           {
             echo "## WitDiff verification"
             echo
-            echo '```'
-            cat witdiff-output.txt 2>/dev/null || echo "(no output captured)"
-            echo '```'
+            echo '~~~'
+            if [ -n "$WITDIFF_LOG" ] && [ -f "$WITDIFF_LOG" ]; then
+              cat "$WITDIFF_LOG"
+            else
+              echo "(no output captured)"
+            fi
+            echo '~~~'
             echo
-            echo "The receipt is written to \`.witdiff/receipt.json\` in the candidate"
-            echo "workspace. Upload it as an artifact if you need it after the run."
+            echo "If WitDiff wrote a receipt, download the witdiff-receipt artifact from this run."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the receipt
-        if: always()
+        if: ${{ always() && steps.verify.outputs.receipt_path != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: witdiff-receipt
-          path: .witdiff/receipt.json
+          path: ${{ steps.verify.outputs.receipt_path }}
           if-no-files-found: warn
 
       - name: Enforce the verdict
+        env:
+          code: ${{ steps.verify.outputs.exit_code }}
         run: |
-          code="${{ steps.verify.outputs.exit_code }}"
           if [ "$code" = "0" ]; then
             exit 0
           fi
