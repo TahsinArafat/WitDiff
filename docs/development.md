@@ -65,7 +65,7 @@ broken, because the target triples also appear in the platform-detection branch.
 
 ## Building a release
 
-`.github/workflows/release.yml` builds binaries for five targets on a tag
+`.github/workflows/release.yml` builds binaries for four targets on a tag
 matching `v*`, verifies every platform is present before publishing, and
 attaches the archives plus `SHA256SUMS`. Each target is built on its own runner
 rather than cross-compiled.
@@ -85,13 +85,12 @@ a partial release hands users a download that does not exist for them:
 | `macos-latest` | `aarch64-apple-darwin` |
 | `windows-latest` | `x86_64-pc-windows-msvc` |
 
-Intel macOS was in the matrix initially and was dropped. Its runner label is
-valid, but it queued for 16 to 19 minutes across three runs and then failed,
-while the other four started in about two minutes and finished — a 21-day-old
-Apple Silicon Mac runs the arm64 binary under Rosetta, so the Intel build bought
-nothing worth that. Adding it back means accepting a release that may not
-publish, which is why the requirement is now unconditional rather than
-configurable.
+The macOS archive runs natively on Apple Silicon. There is no Intel macOS
+archive: the Intel runner queued and did not finish in the original release
+trials, so it was removed from the required matrix. Intel users must build
+from source with a native Rust toolchain; this release matrix does not verify
+an Intel build. [Rosetta](https://support.apple.com/en-us/102527) runs Intel
+apps on Apple Silicon, not the reverse.
 
 ## End-to-end verification tests
 

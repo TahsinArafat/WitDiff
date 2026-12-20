@@ -150,7 +150,7 @@ Write-Host "Installed to $dest. Restart your terminal, then run: witdiff doctor"
 **From source**, needing Rust 1.88 or newer:
 
 ```bash
-cargo install --git https://github.com/TahsinArafat/WitDiff witdiff
+cargo install --locked --git https://github.com/TahsinArafat/WitDiff --tag v1.0.0 witdiff
 ```
 
 **Every published platform:**
@@ -162,9 +162,10 @@ cargo install --git https://github.com/TahsinArafat/WitDiff witdiff
 | macOS Apple Silicon | `witdiff-aarch64-apple-darwin.tar.gz` |
 | Windows x64 | `witdiff-x86_64-pc-windows-msvc.zip` |
 
-Intel macOS is not built — the runner could not be relied on to schedule, and a
-Mac from 2020 onward runs the arm64 binary under Rosetta. See
-[`docs/development.md`](docs/development.md).
+On **Apple Silicon**, use the arm64 archive; it runs natively. On an **Intel
+Mac**, no prebuilt archive is published; build from source with the Cargo
+command above. [Rosetta](https://support.apple.com/en-us/102527) translates
+Intel apps for Apple Silicon, not arm64 apps for Intel Macs.
 
 </details>
 
