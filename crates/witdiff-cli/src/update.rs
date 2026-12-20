@@ -95,7 +95,11 @@ pub fn check(project_root: &Path, installed: &str) -> Notice {
         return Notice::Unavailable;
     };
     let prerelease = !version.pre.is_empty();
-    let cache = cache_path(prerelease);
+    let cache = cache_path().join(if prerelease {
+        "update-check-prerelease"
+    } else {
+        "update-check-stable"
+    });
     if let Some(cached) = read_cache(&cache).filter(|tag| matches_channel(tag, prerelease)) {
         return classify(installed, &cached);
     }
@@ -172,7 +176,7 @@ fn select_latest(body: &[u8], wants_prerelease: bool) -> Option<String> {
         .map(|v| v.to_string())
 }
 
-fn cache_path(prerelease: bool) -> PathBuf {
+fn cache_path() -> PathBuf {
     // Beside the user's config, never inside the repository: a file written
     // into the working tree changes the workspace fingerprint, and evidence
     // freshness exists precisely to catch that.
@@ -180,11 +184,7 @@ fn cache_path(prerelease: bool) -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
-    base.join("witdiff").join(if prerelease {
-        "update-check-prerelease"
-    } else {
-        "update-check-stable"
-    })
+    base.join("witdiff")
 }
 
 fn read_cache(path: &Path) -> Option<String> {
@@ -296,24 +296,62 @@ mod tests {
         assert_eq!(classify("v", "1.0.0"), Notice::Unavailable);
     }
 
+    // Use the shipped check entry point (not a new internal parser) so the
+    // same test runs against an old binary's source in a WitDiff transplant.
+    #[cfg(unix)]
     #[test]
     fn release_metadata_and_tag_must_both_match_the_selected_channel() {
-        let canned = br#"[
-          {"tag_name":"v2.0.0","draft":true,"prerelease":false},
+        use std::os::unix::fs::PermissionsExt;
+        const PROBE: &str = "WITDIFF_TEST_CHANNEL_PROBE";
+        if let Some(root) = std::env::var_os(PROBE) {
+            for (installed, latest) in [
+                ("1.0.0", "1.1.1"),
+                ("1.0.0-beta.1", "1.2.0-beta.10"),
+                ("1.0.1", "1.1.1"),
+            ] {
+                assert_eq!(
+                    check(Path::new(&root), installed),
+                    Notice::Available {
+                        installed: installed.to_owned(),
+                        latest: latest.to_owned(),
+                    }
+                );
+            }
+            return;
+        }
+
+        // Only the child owns the fake PATH/HOME, so parallel tests and real
+        // installations are unaffected. Nothing is downloaded or installed.
+        let dir = tempfile::tempdir().unwrap();
+        let curl = dir.path().join("curl");
+        let catalog = r#"[{"tag_name":"v2.0.0","draft":true,"prerelease":false},
           {"tag_name":"v1.2.0-beta.10","draft":false,"prerelease":true},
           {"tag_name":"v1.2.0-alpha.99","draft":false,"prerelease":true},
           {"tag_name":"v1.1.1","draft":false,"prerelease":false},
           {"tag_name":"v1.1.0","draft":false,"prerelease":false},
           {"tag_name":"v4.0.0-dev.1","draft":false,"prerelease":false},
-          {"tag_name":"v3.not-a-version","draft":false,"prerelease":false}
-        ]"#;
-        assert_eq!(select_latest(canned, false).as_deref(), Some("1.1.1"));
-        assert_eq!(
-            select_latest(canned, true).as_deref(),
-            Some("1.2.0-beta.10")
+          {"tag_name":"v3.not-a-version","draft":false,"prerelease":false}]"#;
+        std::fs::write(&curl, format!("#!/bin/sh\nprintf '%s\\n' '{catalog}'\n")).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "update::tests::release_metadata_and_tag_must_both_match_the_selected_channel",
+                "--nocapture",
+            ])
+            .env(PROBE, dir.path())
+            .env("PATH", dir.path())
+            .env("HOME", dir.path())
+            .env("XDG_CACHE_HOME", dir.path())
+            .env_remove("WITDIFF_NO_UPDATE_CHECK")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert!(!matches_channel("1.2.0-beta.10", false));
-        assert!(!matches_channel("1.1.1", true));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 
     #[test]
@@ -386,8 +424,7 @@ mod tests {
     /// own run's evidence would be a self-inflicted stale receipt.
     #[test]
     fn the_cache_is_not_inside_a_repository() {
-        let path = cache_path(false);
-        assert_ne!(path, cache_path(true));
+        let path = cache_path();
         assert!(
             !path.starts_with(std::env::current_dir().unwrap_or_default()),
             "the cache must not sit under the working directory: {}",
