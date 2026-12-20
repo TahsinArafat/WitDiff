@@ -41,12 +41,15 @@ fn fixture(failed_file: &str) -> (TempDir, Config) {
 if [ -f tests/regression.rs ]; then\n\
   case \"$PWD\" in\n\
     */base|*/experiment)\n\
-      echo \"test result: FAILED. 1 passed; 1 failed\"\n\
+      echo \"test result: FAILED. 2 passed; 1 failed\"\n\
       cat > report.xml <<'XML'\n\
-<testsuite tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\">\n\
-  <testcase name=\"changed\" file=\"tests/regression.rs\"/>\n\
-  <testcase name=\"unrelated\" file=\"{failed_file}\"><failure message=\"x\"/></testcase>\n\
-</testsuite>\n\
+<testsuites tests=\"3\"><testsuite name=\"outer\" tests=\"3\">\n\
+  <testsuite name=\"first\" tests=\"1\"><testcase classname=\"Display\" name=\"first\"/></testsuite>\n\
+  <testsuite name=\"second\" tests=\"2\">\n\
+    <testcase classname=\"Display\" name=\"changed\" file=\"tests/regression.rs\"/>\n\
+    <testcase classname=\"Display\" name=\"next_page\" file=\"{failed_file}\"><failure message=\"x\"/></testcase>\n\
+  </testsuite>\n\
+</testsuite></testsuites>\n\
 XML\n\
       exit 1;;\n\
   esac\n\
@@ -98,7 +101,12 @@ fn a_failure_in_an_unrelated_test_is_not_evidence() {
     assert!(!receipt.red_green_proven);
     let base = receipt.base_run.expect("a base experiment ran");
     let evidence = base.test_evidence.expect("structured evidence");
-    assert_eq!(evidence.failed, 1);
+    assert_eq!(evidence.discovered, Some(3));
+    assert_eq!(
+        (evidence.executed, evidence.passed, evidence.failed),
+        (3, 2, 1)
+    );
+    assert_eq!(evidence.failed_tests[0].name, "next_page");
     assert_eq!(
         evidence.failed_tests[0].file.as_deref(),
         Some("tests/other.rs")

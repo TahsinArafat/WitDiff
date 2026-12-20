@@ -6,17 +6,37 @@
 //! when the report names them. Counts that are not reported stay `None`, never
 //! zero.
 
+use std::io::Read;
 use std::path::Path;
+
+use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::framework::TestFramework;
 use crate::model::{FailedTest, TestExecutionEvidence};
+
+const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_XML_NODES: u32 = 250_000;
+const MAX_SUITE_LEVELS: usize = 64;
 
 /// Parse a report file, dispatching on the framework and file shape.
 ///
 /// Returns `None` when no report exists or it cannot be read as a known shape;
 /// absence is unknown, not zero.
 pub fn parse_report(path: &Path, framework: TestFramework) -> Option<TestExecutionEvidence> {
-    let text = std::fs::read_to_string(path).ok()?;
+    // A candidate-produced report is optional evidence, not an unbounded read.
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES as u64 {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_REPORT_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() > MAX_REPORT_BYTES {
+        return None;
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
@@ -58,90 +78,133 @@ pub fn collect(path: &Path, framework: TestFramework) -> Option<TestExecutionEvi
     evidence
 }
 
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=");
-    let start = tag.find(&needle)? + needle.len();
-    let bytes = tag.as_bytes();
-    let quote = *bytes.get(start)?;
-    if quote != b'"' && quote != b'\'' {
+#[derive(Default)]
+struct JunitCounts {
+    total: usize,
+    failed: usize,
+    skipped: usize,
+    // All of this subtree is covered by explicit framework discovery counters.
+    discovered: bool,
+}
+
+fn count_attr(element: Node<'_, '_>, attr: &str) -> Option<Option<usize>> {
+    match element.attribute(attr) {
+        Some(s) => Some(Some(s.trim().parse().ok()?)),
+        None => Some(None),
+    }
+}
+
+fn junit_suite(
+    suite: Node<'_, '_>,
+    levels_left: usize,
+    failures: &mut Vec<FailedTest>,
+) -> Option<JunitCounts> {
+    let child_levels = levels_left.checked_sub(1)?;
+    let declared = count_attr(suite, "tests")?;
+    let namespace = suite.tag_name().namespace();
+    let mut totals = JunitCounts {
+        discovered: true,
+        ..Default::default()
+    };
+    let mut has_details = false;
+
+    for child in suite
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().namespace() == namespace)
+    {
+        let counts = match child.tag_name().name() {
+            "testsuite" | "testsuites" => junit_suite(child, child_levels, failures)?,
+            "testcase" if suite.tag_name().name() == "testsuite" => {
+                let outcome = |name| {
+                    child.children().any(|e| {
+                        e.is_element()
+                            && e.tag_name().namespace() == namespace
+                            && e.tag_name().name() == name
+                    })
+                };
+                let failed = outcome("failure") || outcome("error");
+                let skipped = !failed && outcome("skipped");
+                if failed {
+                    let name = child.attribute("name").unwrap_or_default().to_owned();
+                    // Many producers put a Java/Python class (not a path) in
+                    // classname. Keep a path-like fallback, never guess its file.
+                    let file = child
+                        .attribute("file")
+                        .map(str::to_owned)
+                        .or_else(|| child.attribute("classname").and_then(file_from_test_name));
+                    failures.push(FailedTest { name, file });
+                }
+                JunitCounts {
+                    total: 1,
+                    failed: usize::from(failed),
+                    skipped: usize::from(skipped),
+                    discovered: false,
+                }
+            }
+            _ => continue, // Metadata, outputs and similar extension subtrees are not results.
+        };
+        has_details = true;
+        totals.total = totals.total.checked_add(counts.total)?;
+        totals.failed = totals.failed.checked_add(counts.failed)?;
+        totals.skipped = totals.skipped.checked_add(counts.skipped)?;
+        totals.discovered &= counts.discovered;
+    }
+
+    if has_details {
+        // Parent suite numbers summarize their children; never add them again.
+        if let Some(declared) = declared {
+            if declared != totals.total {
+                return None;
+            }
+            totals.discovered = true;
+        }
+        Some(totals)
+    } else {
+        // A summary-only suite is usable if it actually reports a test count.
+        let total = declared?;
+        let failed = count_attr(suite, "failures")?
+            .unwrap_or(0)
+            .checked_add(count_attr(suite, "errors")?.unwrap_or(0))?;
+        let skipped = count_attr(suite, "skipped")?.unwrap_or(0);
+        (failed.checked_add(skipped)? <= total).then_some(JunitCounts {
+            total,
+            failed,
+            skipped,
+            discovered: true,
+        })
+    }
+}
+
+/// Parse a complete JUnit document. Compare exact element and attribute names;
+/// count observed cases once and use leaf summaries when no cases are listed.
+pub fn parse_junit(xml: &str) -> Option<TestExecutionEvidence> {
+    if xml.len() > MAX_REPORT_BYTES {
         return None;
     }
-    let rest = &tag[start + 1..];
-    let end = rest.find(quote as char)?;
-    Some(rest[..end].to_owned())
-}
-
-fn parse_count(tag: &str, name: &str) -> Option<usize> {
-    attribute(tag, name)?.trim().parse().ok()
-}
-
-/// Parse a JUnit XML document.
-///
-/// Deliberately small: it reads `<testsuite>` counts and `<testcase>` elements
-/// with their `<failure>`/`<error>`/`<skipped>` children. It does not attempt a
-/// general XML parse; a document it cannot read yields `None`.
-pub fn parse_junit(xml: &str) -> Option<TestExecutionEvidence> {
-    // `<testsuites>` (the root) also starts with `<testsuite`; require the
-    // space or `>` so the root element is not mistaken for a suite.
-    let suite_start = xml
-        .find("<testsuite ")
-        .or_else(|| xml.find("<testsuite>"))?;
-    let suite_tag_end = xml[suite_start..].find('>')? + suite_start;
-    let suite_tag = &xml[suite_start..suite_tag_end];
-
-    let discovered = parse_count(suite_tag, "tests");
-    let suite_failed = parse_count(suite_tag, "failures").unwrap_or(0)
-        + parse_count(suite_tag, "errors").unwrap_or(0);
-    let suite_skipped = parse_count(suite_tag, "skipped").unwrap_or(0);
-
-    let mut failed_tests = Vec::new();
-    let mut case_failed = 0usize;
-    let mut case_skipped = 0usize;
-    let mut saw_case = false;
-    let mut search_from = suite_tag_end;
-    while let Some(relative) = xml[search_from..].find("<testcase") {
-        let case_start = search_from + relative;
-        let case_tag_end = xml[case_start..].find('>')? + case_start;
-        let case_tag = &xml[case_start..case_tag_end];
-        let self_closing = case_tag.ends_with('/');
-        let case_end = if self_closing {
-            case_tag_end
-        } else {
-            xml[case_start..].find("</testcase>")? + case_start
-        };
-        let body = &xml[case_tag_end..case_end];
-        saw_case = true;
-        let name = attribute(case_tag, "name").unwrap_or_default();
-        let file = attribute(case_tag, "file").or_else(|| attribute(case_tag, "classname"));
-        if body.contains("<failure") || body.contains("<error") {
-            case_failed += 1;
-            failed_tests.push(FailedTest { name, file });
-        } else if body.contains("<skipped") {
-            case_skipped += 1;
-        }
-        search_from = case_end;
+    let doc = Document::parse_with_options(
+        xml,
+        ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: MAX_XML_NODES,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let root = doc.root_element();
+    if !matches!(root.tag_name().name(), "testsuite" | "testsuites") {
+        return None;
     }
-
-    // Prefer counts derived from the cases we actually saw; fall back to the
-    // suite's own attributes only when no cases were parsed.
-    let (failed, skipped) = if saw_case {
-        (case_failed, case_skipped)
-    } else {
-        (suite_failed, suite_skipped)
-    };
-    let executed = discovered.unwrap_or(failed + skipped);
-    let passed = executed.saturating_sub(failed + skipped);
-    let complete = xml.contains("</testsuite>") || xml.contains("</testsuites>");
-
+    let mut failed_tests = Vec::new();
+    let counts = junit_suite(root, MAX_SUITE_LEVELS, &mut failed_tests)?;
     Some(TestExecutionEvidence {
         source: "junit".to_owned(),
-        discovered,
-        executed,
-        passed,
-        failed,
-        skipped,
+        discovered: counts.discovered.then_some(counts.total),
+        executed: counts.total,
+        passed: counts.total - counts.failed - counts.skipped,
+        failed: counts.failed,
+        skipped: counts.skipped,
         failed_tests,
-        complete,
+        complete: true,
     })
 }
 
@@ -440,17 +503,22 @@ pub fn failures_in_changed_tests(
     if evidence.failed_tests.is_empty() {
         return None;
     }
-    let mut any_match = false;
+    let mut all_known = evidence.failed_tests.len() == evidence.failed;
     for failed in &evidence.failed_tests {
         let file = failed
             .file
             .clone()
-            .or_else(|| file_from_test_name(&failed.name))?;
-        if is_changed_test(&file, changed_test_files) {
-            any_match = true;
+            .or_else(|| file_from_test_name(&failed.name));
+        if let Some(file) = file {
+            if is_changed_test(&file, changed_test_files) {
+                return Some(true);
+            }
+        } else {
+            all_known = false;
         }
     }
-    Some(any_match)
+    // Summary-only suites can report failures without any individual identity.
+    all_known.then_some(false)
 }
 
 fn file_from_test_name(name: &str) -> Option<String> {

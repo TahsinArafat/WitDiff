@@ -475,6 +475,13 @@ JSON. After each run WitDiff reads the report, records the counts and failed
 test identities on that run, and removes the file so the next run cannot reuse
 it. Counts the framework does not report are unknown, never zero.
 
+For JUnit, every listed case is counted once across sibling or nested suites.
+A suite that lists totals instead of cases contributes those totals, never the
+same parent's roll-up a second time. A class name alone is not a file path.
+Malformed or oversized reports are ignored, not treated as a zero-test run.
+The report limit is 16 MiB; JUnit additionally limits XML nodes to 250,000 and
+suite nesting to 64 levels. External entities are not resolved.
+
 The report is **evidence, not proof** — the candidate controls the process that
 writes it. Its main use is attribution: when the base experiment fails and the
 report names the failed tests' files, WitDiff checks whether any failed test is
