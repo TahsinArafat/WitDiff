@@ -199,13 +199,16 @@ place() {
     (umask 077; mkdir -p -- "$STATE"; set -C; printf '*\n' > "$STATE/.gitignore")
   fi
   mkdir -p -- "$(dirname -- "$dest")"
-  if ! (set -C; cat "$src" > "$dest"); then
+  stage=$(mktemp "$STATE/.original.XXXXXX")
+  if ! cp "$src" "$stage" || ! (set -C; cat "$stage" > "$dest"); then
+    rm -f -- "$stage"
     printf 'error: could not create %s without overwriting it\n' "$dest" >&2
     exit 1
   fi
-  stage=$(mktemp "$STATE/.original.XXXXXX")
-  cp "$src" "$stage"
-  mv -f -- "$stage" "$record"
+  if ! mv -f -- "$stage" "$record"; then
+    printf 'error: %s was written but its install record could not be saved\n' "$dest" >&2
+    exit 1
+  fi
   printf '  installed          : %s\n' "$dest"
   installed=$((installed + 1))
 }

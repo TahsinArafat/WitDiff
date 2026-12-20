@@ -25,8 +25,8 @@ const PROJECT: &[(&str, &str)] = &[
 
 pub(crate) fn uninstall(project: &Path, dry_run: bool, problems: &mut Vec<String>) -> usize {
     let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
         .filter(|path| !path.is_empty())
+        .or_else(|| env::var_os("USERPROFILE").filter(|path| !path.is_empty()))
         .map(PathBuf::from);
     let mut removed = 0;
     if let Some(home) = home {

@@ -20,7 +20,10 @@
 //!   gallery.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn integrations() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -121,7 +124,7 @@ fn fixture_path(stub: Option<&std::path::Path>) -> String {
     }
 
     if let Some(stub) = stub {
-        directories.push(stub.display().to_string());
+        directories.insert(0, stub.display().to_string());
     }
 
     directories.join(if cfg!(windows) { ";" } else { ":" })
@@ -409,6 +412,45 @@ fn a_standalone_uninstaller_exists_for_each_platform() {
     );
 }
 
+/// Windows uses the same on-disk records even if the executable cannot run.
+#[cfg(windows)]
+#[test]
+fn powershell_fallback_only_removes_owned_and_unchanged_home_files() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("disposable home");
+    seed_global_install(&home);
+    let skill = home.join(".claude/skills/witdiff/SKILL.md");
+    let record = home.join(".witdiff/integrations-v1/global/claude-skill");
+    let note = home.join(".claude/skills/witdiff/notes.md");
+    std::fs::write(&note, "keep these notes").unwrap();
+    let plugin = home.join(".config/opencode/plugins/witdiff.ts");
+    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    std::fs::write(&plugin, "unrecorded plugin").unwrap();
+    let script = integrations().parent().unwrap().join("uninstall.ps1");
+    let run = |args: &[&str]| {
+        let output = Command::new("pwsh")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+            .arg(&script)
+            .args(args)
+            .env("HOME", &home)
+            .env("LOCALAPPDATA", temp.path())
+            .env("ProgramFiles", temp.path())
+            .current_dir(temp.path())
+            .output()
+            .expect("run PowerShell fallback");
+        assert!(output.status.success(), "{output:?}");
+    };
+    run(&[]);
+    assert!(skill.exists() && record.exists());
+    run(&["-Execute"]);
+    assert!(!skill.exists() && !record.exists());
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "keep these notes");
+    assert_eq!(
+        std::fs::read_to_string(plugin).unwrap(),
+        "unrecorded plugin"
+    );
+}
+
 /// The installer must know how to remove what it installed.
 ///
 /// Without this, a user who tries the tool has no documented way back to a
@@ -610,7 +652,9 @@ fn removals_are_aimed_at_installed_paths_only() {
             || line.contains("$1")
             || line.contains("$path")
             || line.contains("$work")
-            || line.contains("$FETCHED");
+            || line.contains("$FETCHED")
+            || (line.contains("\"$stage\"")
+                && code.contains("stage=$(mktemp \"$STATE/.original.XXXXXX\")"));
         assert!(
             targeted,
             "{}: this removal is not aimed at an installed path: {line}",
@@ -778,6 +822,16 @@ fn uninstall_ignores_harness_detection() {
     );
 }
 
+fn fixture_executable(path: &Path, content: &str) {
+    std::fs::write(path, content).expect("write local executable fixture");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make fixture executable");
+    }
+}
+
 /// Running the integrations installer through a pipe must actually install.
 ///
 /// This was broken: `$0` is the interpreter (`sh`) when a script is piped into a
@@ -796,17 +850,49 @@ fn the_integrations_installer_installs_when_piped() {
     let script = std::fs::read_to_string(&path).expect("read integrations/install.sh");
 
     let project = tempfile::TempDir::new().expect("temp dir");
-    // A checkout is present, so the download path is not taken and the test
-    // stays offline; what is exercised is that the packages are found and
-    // copied at all.
-    std::fs::create_dir_all(project.path().join(".git")).expect("git dir");
+    // Serve a real archive of the packages from this exact checkout. The
+    // script still takes its normal download and unpack path, but the test
+    // neither depends on GitHub nor installs files from a different revision.
+    let delivery = tempfile::TempDir::new().expect("fixture archive directory");
+    let unpacked = delivery.path().join("WitDiff-fixture/integrations");
+    for relative in [
+        "claude/skills/witdiff/SKILL.md",
+        "opencode/plugins/witdiff.ts",
+        "opencode/skills/witdiff/SKILL.md",
+        "cursor/rules/witdiff.mdc",
+        "pi/package.json",
+    ] {
+        let target = unpacked.join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(dir.join(relative), target).unwrap();
+    }
+    let archive = Command::new("tar")
+        .args(["-czf", "packages.tar.gz", "WitDiff-fixture"])
+        .current_dir(delivery.path())
+        .output()
+        .expect("create the fixture archive");
+    assert!(archive.status.success(), "{archive:?}");
+    let stub = delivery.path().join("bin");
+    std::fs::create_dir(&stub).unwrap();
+    fixture_executable(
+        &stub.join("curl"),
+        r#"#!/bin/sh
+set -eu
+while [ "$1" != "-o" ]; do shift; done
+cp "$WITDIFF_FIXTURE_ARCHIVE" "$2"
+"#,
+    );
+    fixture_executable(&stub.join("pi"), "#!/bin/sh\nexit 0\n");
 
-    // Run the script's text through a shell, the way the documented one-liner
-    // does, so `$0` is the interpreter exactly as in the failure.
-    let mut child = std::process::Command::new("sh")
+    // Run the same shell entry point as the documented pipe.
+    let mut child = Command::new("sh")
         .arg("-s")
         .current_dir(project.path())
-        .env("WITDIFF_INSTALL_DIR", dir.display().to_string())
+        .env("PATH", fixture_path(Some(&stub)))
+        .env(
+            "WITDIFF_FIXTURE_ARCHIVE",
+            shell_path(&delivery.path().join("packages.tar.gz")),
+        )
         .env("WITDIFF_INSTALL_ALL", "1")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1335,12 +1421,17 @@ fn an_older_install_is_updated_rather_than_refused() {
     }
     assert!(binary.exists());
 
+    let stub = sandbox.path().join("bin");
+    std::fs::create_dir(&stub).unwrap();
+    fixture_executable(&stub.join("curl"), "#!/bin/sh\nexit 22\n");
+
     let output = std::process::Command::new("sh")
         .arg(&script)
         .arg("--to")
         .arg(&dest)
         .arg("--version")
         .arg("v9.9.9")
+        .env("PATH", fixture_path(Some(&stub)))
         .output()
         .expect("run install.sh");
 

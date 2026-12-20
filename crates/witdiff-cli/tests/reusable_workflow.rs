@@ -45,6 +45,8 @@ fn git(root: &Path, args: &[&str]) {
 #[test]
 fn reusable_verify_step_keeps_its_tool_and_receipts_out_of_the_candidate() {
     let workflow = include_str!("../../../.github/workflows/witdiff.yml");
+    assert!(step(workflow, "Upload the receipt")
+        .contains("path: ${{ steps.verify.outputs.receipt_path }}"));
     let temp = TempDir::new().unwrap();
     let workspace = temp.path().join("job workspace");
     let runner_temp = temp.path().join("runner temp");
